@@ -9,9 +9,11 @@ const SMOOTHING = 0.15;
 const ARROW_PAN_SPEED = 600;
 
 const ROTATE_SPEED = 0.004;
-const ROTATION_SPRING = 0.08;
-const MAX_YAW_OFFSET = Math.PI / 4;   // ±45°
-const MAX_PITCH_OFFSET = Math.PI / 8; // ±22.5°
+const ROTATION_SMOOTHING = 0.18;
+const KEY_ROTATE_SPEED = 1.6; // rad/s
+// Pitch offset range relative to the default isometric tilt (~35°): from ~14° to ~80° above the ground.
+const MIN_PITCH_OFFSET = -0.37;
+const MAX_PITCH_OFFSET = 0.78;
 
 // Touch gesture thresholds
 const TOUCH_PAN_SPEED = 1200;
@@ -32,7 +34,6 @@ export class CameraController {
 	private rotationPitch = 0;
 	private targetRotationYaw = 0;
 	private targetRotationPitch = 0;
-	private isRotating = false;
 
 	private panEnabled = true;
 	private zoomEnabled = true;
@@ -88,15 +89,10 @@ export class CameraController {
 		// Smooth look-at
 		this.currentLookAt.lerp(this.targetLookAt, SMOOTHING);
 
-		// Elastic rotation — springs back to 0 when released
-		if (!this.isRotating) {
-			this.targetRotationYaw = 0;
-			this.targetRotationPitch = 0;
-		}
-		this.rotationYaw = THREE.MathUtils.lerp(this.rotationYaw, this.targetRotationYaw, ROTATION_SPRING);
-		this.rotationPitch = THREE.MathUtils.lerp(this.rotationPitch, this.targetRotationPitch, ROTATION_SPRING);
-		if (Math.abs(this.rotationYaw) < 0.0005) this.rotationYaw = 0;
-		if (Math.abs(this.rotationPitch) < 0.0005) this.rotationPitch = 0;
+		// Rotation persists (no spring-back). Yaw is unbounded: the map can turn full circle.
+		this.handleRotateKeys(delta);
+		this.rotationYaw = THREE.MathUtils.lerp(this.rotationYaw, this.targetRotationYaw, ROTATION_SMOOTHING);
+		this.rotationPitch = THREE.MathUtils.lerp(this.rotationPitch, this.targetRotationPitch, ROTATION_SMOOTHING);
 
 		// Apply camera position + orientation
 		this.isoCamera.applyLookAt(this.currentLookAt, this.rotationYaw, this.rotationPitch);
@@ -105,6 +101,30 @@ export class CameraController {
 		const currentZoom = this.isoCamera.getZoom();
 		const newZoom = THREE.MathUtils.lerp(currentZoom, this.targetZoom, SMOOTHING);
 		this.isoCamera.setZoom(newZoom);
+	}
+
+	/** Turn the view around the look-at point (radians, positive = counter-clockwise from above). */
+	rotateBy(yaw: number): void {
+		this.targetRotationYaw += yaw;
+	}
+
+	/** Back to the default isometric heading and tilt, taking the shortest way round. */
+	resetRotation(): void {
+		const turns = Math.round(this.targetRotationYaw / (Math.PI * 2));
+		const base = turns * Math.PI * 2;
+		this.targetRotationYaw = base;
+		this.targetRotationPitch = 0;
+	}
+
+	/** Current heading offset from the default view, in radians (for a compass). */
+	getYaw(): number {
+		return this.rotationYaw;
+	}
+
+	private handleRotateKeys(delta: number): void {
+		const dt = Math.min(delta, 0.05);
+		if (this.keysDown.has('[') || this.keysDown.has(',')) this.targetRotationYaw += KEY_ROTATE_SPEED * dt;
+		if (this.keysDown.has(']') || this.keysDown.has('.')) this.targetRotationYaw -= KEY_ROTATE_SPEED * dt;
 	}
 
 	setTarget(object: THREE.Object3D): void {
@@ -261,7 +281,6 @@ export class CameraController {
 			} else if (e.button === 2) {
 				this.isDragging = true;
 				this.dragButton = 2;
-				this.isRotating = true;
 				this.lastPointer.set(e.clientX, e.clientY);
 				this.domElement.setPointerCapture(e.pointerId);
 			}
@@ -317,14 +336,10 @@ export class CameraController {
 				this.targetLookAt.addScaledVector(forward, dy * panScale);
 			} else if (this.dragButton === 2) {
 				// Rotate (elastic)
-				this.targetRotationYaw = THREE.MathUtils.clamp(
-					this.targetRotationYaw - dx * ROTATE_SPEED,
-					-MAX_YAW_OFFSET,
-					MAX_YAW_OFFSET
-				);
+				this.targetRotationYaw -= dx * ROTATE_SPEED;
 				this.targetRotationPitch = THREE.MathUtils.clamp(
 					this.targetRotationPitch + dy * ROTATE_SPEED,
-					-MAX_PITCH_OFFSET,
+					MIN_PITCH_OFFSET,
 					MAX_PITCH_OFFSET
 				);
 			}
@@ -351,9 +366,6 @@ export class CameraController {
 			}
 
 			// ── Mouse cleanup ────────────────────────────────────────────
-			if (this.dragButton === 2) {
-				this.isRotating = false;
-			}
 			this.isDragging = false;
 			this.dragButton = -1;
 		};
@@ -373,11 +385,13 @@ export class CameraController {
 		};
 
 		this.onKeyDown = (e: KeyboardEvent) => {
-			this.keysDown.add(e.key);
+			const tag = (e.target as HTMLElement)?.tagName;
+			if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+			this.keysDown.add(e.key.length === 1 ? e.key.toLowerCase() : e.key);
 		};
 
 		this.onKeyUp = (e: KeyboardEvent) => {
-			this.keysDown.delete(e.key);
+			this.keysDown.delete(e.key.length === 1 ? e.key.toLowerCase() : e.key);
 		};
 
 		this.onContextMenu = (e: Event) => {
@@ -406,7 +420,6 @@ export class CameraController {
 				this.lastPinchDist = this.getTouchDistance(touches);
 				this.lastPinchAngle = this.getTouchAngle(touches);
 				this.lastTouchCenter = this.getTouchCenter(touches);
-				this.isRotating = true;
 			}
 		};
 
@@ -433,7 +446,6 @@ export class CameraController {
 					this.lastPinchDist = this.getTouchDistance(touches);
 					this.lastPinchAngle = this.getTouchAngle(touches);
 					this.lastTouchCenter = this.getTouchCenter(touches);
-					this.isRotating = true;
 					return;
 				}
 
@@ -452,11 +464,7 @@ export class CameraController {
 				// Two-finger rotation
 				const angle = this.getTouchAngle(touches);
 				const angleDelta = angle - this.lastPinchAngle;
-				this.targetRotationYaw = THREE.MathUtils.clamp(
-					this.targetRotationYaw + angleDelta / TWO_FINGER_ROTATE_SPEED,
-					-MAX_YAW_OFFSET,
-					MAX_YAW_OFFSET,
-				);
+				this.targetRotationYaw += angleDelta / TWO_FINGER_ROTATE_SPEED;
 				this.lastPinchAngle = angle;
 
 				// Two-finger pan (center movement)
@@ -487,11 +495,9 @@ export class CameraController {
 
 			if (remaining.length === 0) {
 				this.touchGesture = 'none';
-				this.isRotating = false;
 			} else if (remaining.length === 1) {
 				// Downgraded from pinch to single-finger pan
 				this.touchGesture = 'pan';
-				this.isRotating = false;
 				this.lastTouchCenter.set(remaining[0].clientX, remaining[0].clientY);
 			}
 		};

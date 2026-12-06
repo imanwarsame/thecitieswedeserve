@@ -315,10 +315,17 @@ export class GridRenderer {
 
 	/* ── utilities ─────────────────────────────────────────────────── */
 
+	/** Multiplier on the edge-line opacity (e.g. the underground view dims the surface grid). */
+	private dim = 1;
+
+	setDim(f: number): void {
+		this.dim = f;
+	}
+
 	setOpacity(o: number): void {
 		if (this.edgeMesh) {
 			const mat = this.edgeMesh.material as THREE.ShaderMaterial;
-			if (mat.uniforms?.uOpacity) mat.uniforms.uOpacity.value = o;
+			if (mat.uniforms?.uOpacity) mat.uniforms.uOpacity.value = o * this.dim;
 		}
 	}
 	setVisible(v: boolean): void {

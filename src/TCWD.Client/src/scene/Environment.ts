@@ -159,7 +159,7 @@ export class Environment {
 	private updateFromWorldClock(): void {
 		const hour = this.worldClock!.getHour();
 		// Skip if hour hasn't changed meaningfully
-		if (Math.abs(hour - this.lastHour) < 0.01) return;
+		if (Math.abs(hour - this.lastHour) < 0.0005) return; // ~2 s game time: smooth at every speed
 		this.lastHour = hour;
 
 		let lower = TIME_PRESETS[0];

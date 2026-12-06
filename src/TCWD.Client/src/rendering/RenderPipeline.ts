@@ -50,6 +50,10 @@ export class RenderPipeline {
 		}
 	}
 
+	removeOverlayScene(scene: THREE.Scene): void {
+		this.overlayScenes = this.overlayScenes.filter(s => s !== scene);
+	}
+
 	resize(width: number, height: number): void {
 		this.renderer.resize(width, height);
 		if (this.enabled) {

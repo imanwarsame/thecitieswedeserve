@@ -43,6 +43,10 @@ export class Lighting {
 	private envMap: THREE.Texture | null = null;
 	private worldClock: WorldClock | null = null;
 	private readonly shadowCenter = new THREE.Vector3();
+	/** Sun/moon direction as an offset from the shadow centre (keeps light direction fixed while panning). */
+	private readonly lightOffset = new THREE.Vector3(1, 1, 0.3);
+	private shadowExtent = 400;
+	private readonly _snap = { right: new THREE.Vector3(), up: new THREE.Vector3(), dir: new THREE.Vector3() };
 	private lastHour = -1;
 
 	init(graph: SceneGraph): void {
@@ -130,22 +134,53 @@ export class Lighting {
 
 	setShadowCenter(pos: THREE.Vector3): void {
 		this.shadowCenter.copy(pos);
-		// Move the shadow camera target to follow the view so the
-		// high-res shadow map always covers the visible area.
-		this.directional.target.position.copy(pos);
+		this.placeLight();
+	}
+
+	/** Half-size of the shadow map's coverage in metres; follow the visible area so its edge never shows. */
+	setShadowExtent(halfSize: number): void {
+		const h = THREE.MathUtils.clamp(halfSize, 150, 1500);
+		if (Math.abs(h - this.shadowExtent) / this.shadowExtent < 0.08) return;
+		this.shadowExtent = h;
+		const cam = this.directional.shadow.camera;
+		cam.left = -h; cam.right = h; cam.top = h; cam.bottom = -h;
+		cam.updateProjectionMatrix();
+		// Bias scales with texel size so acne/peter-panning stay balanced at any extent.
+		this.directional.shadow.normalBias = 0.2 * (h / 400);
+		this.placeLight();
+	}
+
+	/**
+	 * Put the light at centre + offset so its direction depends only on the time of
+	 * day, and snap the centre to whole shadow-map texels in light space so shadows
+	 * don't crawl while the camera pans.
+	 */
+	private placeLight(): void {
+		const { right, up, dir } = this._snap;
+		dir.copy(this.lightOffset).normalize().negate();
+		right.crossVectors(dir, Math.abs(dir.y) > 0.99 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)).normalize();
+		up.crossVectors(right, dir).normalize();
+		const texel = (this.shadowExtent * 2) / this.directional.shadow.mapSize.width;
+		const c = this.shadowCenter;
+		const r = Math.round(c.dot(right) / texel) * texel;
+		const u = Math.round(c.dot(up) / texel) * texel;
+		const d = c.dot(dir);
+		const snapped = new THREE.Vector3().addScaledVector(right, r).addScaledVector(up, u).addScaledVector(dir, d);
+		this.directional.target.position.copy(snapped);
 		this.directional.target.updateMatrixWorld();
+		this.directional.position.copy(snapped).add(this.lightOffset);
 	}
 
 	setDirectionalPosition(x: number, y: number, z: number): void {
-		this.directional.position.set(x, y, z);
+		this.lightOffset.set(x, y, z);
+		this.placeLight();
 	}
 
 	update(_delta: number): void {
 		if (!this.worldClock) return;
 
 		const hour = this.worldClock.getHour();
-		// Skip if hour hasn't changed meaningfully (< 0.01 ≈ 36 seconds game-time)
-		if (Math.abs(hour - this.lastHour) < 0.01) return;
+		if (Math.abs(hour - this.lastHour) < 0.0005) return; // ~2 s game time: smooth at every speed
 		this.lastHour = hour;
 
 		this.updateSunPosition(hour);
@@ -169,7 +204,8 @@ export class Lighting {
 			const x = Math.cos(angle) * SUN_ORBIT_RADIUS;
 			const y = Math.sin(angle) * SUN_HEIGHT;
 			const z = SUN_ORBIT_RADIUS * 0.3;
-			this.directional.position.set(x, Math.max(y, 1), z);
+			this.lightOffset.set(x, Math.max(y, 1), z);
+			this.placeLight();
 			this.directional.castShadow = true;
 		} else {
 			// Moon arc: rises at 19, peaks at midnight, sets at 5
@@ -183,7 +219,8 @@ export class Lighting {
 			const x = -Math.cos(angle) * MOON_ORBIT_RADIUS;
 			const y = Math.sin(angle) * MOON_HEIGHT;
 			const z = -MOON_ORBIT_RADIUS * 0.3;
-			this.directional.position.set(x, Math.max(y, 1), z);
+			this.lightOffset.set(x, Math.max(y, 1), z);
+			this.placeLight();
 			this.directional.castShadow = true;
 		}
 	}

@@ -1,11 +1,9 @@
 import * as THREE from 'three';
-import { EntityType, FuelType } from '../types';
-import type { Entity as SimEntity } from '../entities/types';
-import type { ModelFactory, AnimatedModel } from '../../assets/ModelFactory';
-import type { VoronoiCell } from '../../grid/types';
+import type { ModelFactory, AnimatedModel } from '../assets/ModelFactory';
+import type { VoronoiCell } from '../grid/types';
 
 /**
- * Creates procedural 3D meshes for simulation entity types.
+ * Procedural 3D meshes for placed buildings (services, utilities, stations).
  * All meshes use monochrome materials consistent with the project's palette.
  */
 
@@ -648,70 +646,6 @@ export function createBuildingModel(
 		}
 	}
 	return { root: MESH_CREATORS[type](), mixer: null };
-}
-
-/** Derive the BuildingType from a simulation entity. */
-export function buildingTypeFromSimEntity(entity: SimEntity): BuildingType {
-	switch (entity.type) {
-		case EntityType.Housing:
-			return 'housing';
-		case EntityType.DataCentre:
-			return 'dataCentre';
-		case EntityType.EnergyPlant:
-			return entity.fuelType as BuildingType;
-		case EntityType.Office:
-			return 'office';
-		case EntityType.Commercial:
-			return 'commercial';
-		case EntityType.School:
-			return 'school';
-		case EntityType.Leisure:
-			return 'leisure';
-		case EntityType.Park:
-			return 'park';
-		case EntityType.Transport:
-			return 'metro'; // default transport visual
-		default:
-			return 'housing';
-	}
-}
-
-/** Map a BuildingType back to the simulation factory parameters. */
-export function simEntityTypeFromBuildingType(bt: BuildingType): { entityType: string; fuelType?: FuelType } {
-	switch (bt) {
-		case 'housing':
-			return { entityType: EntityType.Housing };
-		case 'dataCentre':
-			return { entityType: EntityType.DataCentre };
-		case 'solar':
-			return { entityType: EntityType.EnergyPlant, fuelType: FuelType.Solar };
-		case 'wind':
-			return { entityType: EntityType.EnergyPlant, fuelType: FuelType.Wind };
-		case 'gas':
-			return { entityType: EntityType.EnergyPlant, fuelType: FuelType.Gas };
-		case 'coal':
-			return { entityType: EntityType.EnergyPlant, fuelType: FuelType.Coal };
-		case 'nuclear':
-			return { entityType: EntityType.EnergyPlant, fuelType: FuelType.Nuclear };
-		case 'office':
-			return { entityType: EntityType.Office };
-		case 'commercial':
-			return { entityType: EntityType.Commercial };
-		case 'school':
-			return { entityType: EntityType.School };
-		case 'leisure':
-			return { entityType: EntityType.Leisure };
-		case 'park':
-			return { entityType: EntityType.Park };
-		case 'metro':
-			return { entityType: EntityType.Transport };
-		case 'train':
-			return { entityType: EntityType.Transport };
-		case 'cyclePath':
-			return { entityType: EntityType.Transport };
-		case 'road':
-			return { entityType: EntityType.Transport };
-	}
 }
 
 export const BUILDING_LABELS: Record<BuildingType, string> = {

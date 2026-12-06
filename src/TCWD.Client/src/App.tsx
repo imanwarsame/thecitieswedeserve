@@ -1,55 +1,95 @@
-import { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect, useState, useCallback } from 'react';
 import { bootstrap, shutdown } from './app/bootstrap';
 import { EngineContext } from './ui/EngineContext';
-import { HudShell } from './ui/layout/HudShell';
-import { BuildToolbar } from './ui/controls/BuildToolbar';
-import { CommandBorder } from './ui/components/CommandBorder';
-import { EntityTooltip } from './ui/controls/EntityTooltip';
-import { MobileActions } from './ui/controls/MobileActions';
 import { DebugPanel } from './ui/controls/DebugPanel';
 import { ViewportSettings } from './ui/controls/ViewportSettings';
 import { EngineConfig } from './app/config';
-import { CollabBridge } from './session/CollabBridge';
+import { SimClient } from './sim/worker/SimClient';
+import { buildCityInit } from './city/worldImport';
+import { cityUi } from './city/store';
+import { CityContext, type CitySession } from './ui/city/CityContext';
+import { CityHud } from './ui/city/CityHud';
+import { CityPicker } from './ui/city/CityPicker';
 import type { Engine } from './core/Engine';
 import './App.css';
 
 function App() {
 	const canvasRef = useRef<HTMLCanvasElement>(null);
 	const [engine, setEngine] = useState<Engine | null>(null);
-	const collabBridgeRef = useRef<CollabBridge | null>(null);
+	const [session, setSession] = useState<CitySession | null>(null);
+	const [busy, setBusy] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const sessionRef = useRef<CitySession | null>(null);
 
 	useEffect(() => {
 		const canvas = canvasRef.current;
 		if (!canvas) return;
-
 		let cancelled = false;
 		bootstrap(canvas).then((eng) => {
 			if (cancelled) { eng.stop(); return; }
 			setEngine(eng);
-			collabBridgeRef.current = new CollabBridge(eng);
+			if (import.meta.env.DEV) (window as unknown as { __engine: Engine }).__engine = eng; // debugging hook
 		}).catch(() => {
-			// Engine superseded during init (StrictMode remount) — safe to ignore
+			// Engine superseded during init (StrictMode remount): safe to ignore
 		});
-
 		return () => {
 			cancelled = true;
-			collabBridgeRef.current?.dispose();
-			collabBridgeRef.current = null;
+			const s = sessionRef.current;
+			sessionRef.current = null;
+			if (s) void s.client.dispose();
 			shutdown();
 			setEngine(null);
 		};
 	}, []);
 
+	const attach = useCallback((eng: Engine, client: SimClient) => {
+		cityUi.reset();
+		const view = eng.attachCity(client);
+		const s: CitySession = {
+			client, view,
+			close: () => {
+				void client.dispose().then(() => {
+					eng.detachCity();
+					sessionRef.current = null;
+					setSession(null);
+					cityUi.reset();
+				});
+			},
+		};
+		sessionRef.current = s;
+		setSession(s);
+	}, []);
+
+	const run = useCallback(async (label: string, fn: () => Promise<SimClient>) => {
+		if (!engine) return;
+		setBusy(label);
+		setError(null);
+		try {
+			attach(engine, await fn());
+		} catch (e) {
+			setError((e as Error).message || String(e));
+		} finally {
+			setBusy(null);
+		}
+	}, [engine, attach]);
+
+	const onNew = (name: string) => void run('Surveying the city model: roads, water, buildings…', async () => {
+		const init = buildCityInit(engine!.getScene(), engine!.getGrid(), name, (Math.random() * 2 ** 31) | 0);
+		return SimClient.create(crypto.randomUUID(), init);
+	});
+	const onOpen = (id: string) => void run('Loading city and replaying recent changes…', () => SimClient.load(id));
+
 	return (
 		<EngineContext.Provider value={engine}>
 			<div id="engine-root">
 				<canvas ref={canvasRef} id="engine-canvas" />
-				{engine && <HudShell />}
-				{engine && <BuildToolbar />}
-				{engine && <EntityTooltip />}
-				{engine && <MobileActions />}
-				{engine && <CommandBorder />}
-				{engine && <ViewportSettings />}
+				{engine && !session && <CityPicker onNew={onNew} onOpen={onOpen} busy={busy} error={error} />}
+				{engine && session && (
+					<CityContext.Provider value={session}>
+						<CityHud />
+					</CityContext.Provider>
+				)}
+				{engine && session && <ViewportSettings />}
 				{engine && EngineConfig.debug && <DebugPanel />}
 			</div>
 		</EngineContext.Provider>

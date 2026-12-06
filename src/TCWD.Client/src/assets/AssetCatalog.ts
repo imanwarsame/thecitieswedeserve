@@ -1,5 +1,5 @@
 import type { MaterialPreset } from '../rendering/MaterialRegistry';
-import type { BuildingType } from '../simulation/bridge/BuildingFactory';
+import type { BuildingType } from '../rendering/BuildingModels';
 
 // ---------------------------------------------------------------------------
 // Types

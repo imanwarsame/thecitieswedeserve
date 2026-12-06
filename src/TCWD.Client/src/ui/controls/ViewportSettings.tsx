@@ -79,7 +79,6 @@ export function ViewportSettings() {
 	if (!visible) return null;
 
 	const pp = engine.getRenderPipeline().getPostProcessing();
-	const renderer = engine.getRenderer().getWebGLRenderer();
 
 	const toggleEdges = () => {
 		const next = !edgesOn;
@@ -102,8 +101,9 @@ export function ViewportSettings() {
 	const toggleShadows = () => {
 		const next = !shadowsOn;
 		setShadowsOn(next);
-		renderer.shadowMap.enabled = next;
-		renderer.shadowMap.needsUpdate = true;
+		const shadowMap = engine.getRenderer().getWebGLRenderer().shadowMap;
+		shadowMap.enabled = next;
+		shadowMap.needsUpdate = true;
 	};
 
 	const panelStyle = pos

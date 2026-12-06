@@ -18,7 +18,7 @@ import { GridPlacement } from '../grid/GridPlacement';
 import type { BuiltGrid } from '../grid/GridBuilder';
 import { VegetationInstancer } from './VegetationInstancer';
 import { getCatalogEntry } from '../assets/AssetCatalog';
-import type { BuildingType } from '../simulation/bridge/BuildingFactory';
+import type { BuildingType } from '../rendering/BuildingModels';
 
 
 /** Describes a batch of Forma meshes that map to a simulation entity type. */
@@ -53,6 +53,7 @@ export class GameScene {
 	private formaGroup: THREE.Group | null = null;
 	private formaManifest: FormaManifestEntry[] = [];
 	private formaRoadPositions: THREE.Vector3[] = [];
+	private formaModels = new Map<string, THREE.Object3D>();
 
 	constructor(assetManager: AssetManager, grid: BuiltGrid, materialRegistry: MaterialRegistry, modelFactory: ModelFactory, geometryFactory: GeometryFactory) {
 		this.root = new THREE.Scene();
@@ -179,6 +180,11 @@ export class GameScene {
 		this.formaGroup.clear();
 	}
 
+	/** A loaded Forma model by catalog id ('roads', 'water', 'housing', …). */
+	getFormaModel(id: string): THREE.Object3D | undefined {
+		return this.formaModels.get(id);
+	}
+
 	/** Manifest of Forma GLB models that have simulation type mappings. */
 	getFormaManifest(): readonly FormaManifestEntry[] {
 		return this.formaManifest;
@@ -259,6 +265,7 @@ export class GameScene {
 				}
 
 				container.add(model);
+				this.formaModels.set(id, model);
 				loaded++;
 
 				if (entry.simulationType) {
