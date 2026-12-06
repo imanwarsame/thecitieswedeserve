@@ -68,8 +68,18 @@ export class IsometricCamera {
 			Math.cos(yaw) * Math.cos(pitch)
 		).normalize();
 
-		this.camera.position.copy(target).addScaledVector(dir, ISO_DISTANCE);
+		// Orthographic, so distance doesn't change the picture, only clipping. Stand far
+		// enough back that the ground at the bottom of the screen is still in front of the
+		// camera: at a fixed 3 km, zooming far out clipped the near ground in a hard line.
+		const halfH = Math.max(this.camera.top, this.camera.right) / this.camera.zoom;
+		const dist = Math.max(ISO_DISTANCE, (halfH * 1.2) / Math.tan(pitch) + 500);
+		this.camera.position.copy(target).addScaledVector(dir, dist);
 		this.camera.lookAt(target);
+		const far = dist + 60000;
+		if (Math.abs(far - this.camera.far) > 1) {
+			this.camera.far = far;
+			this.camera.updateProjectionMatrix();
+		}
 	}
 
 	private applyIsometricOrientation(): void {

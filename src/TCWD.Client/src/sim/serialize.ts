@@ -16,6 +16,7 @@ export function deserialize(raw: unknown): SimState {
 	const s = raw as Partial<SimState> & { version?: number };
 	if (typeof s.version !== 'number') throw new Error('Save has no version.');
 	if (s.version > SAVE_VERSION) throw new Error(`Save version ${s.version} is newer than this build (${SAVE_VERSION}).`);
+	if (s.version < 2) throw new Error('This city was founded on the old Nørrebro map, which has been replaced by the real Copenhagen map. Found a new city to play on it.');
 	let state = s as SimState;
 	// Future migrations: while (state.version < SAVE_VERSION) state = MIGRATIONS[state.version](state);
 	for (const key of ['network', 'buildings', 'persons', 'economy', 'telemetry', 'world', 'flows'] as const) {

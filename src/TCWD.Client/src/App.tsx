@@ -73,8 +73,8 @@ function App() {
 		}
 	}, [engine, attach]);
 
-	const onNew = (name: string) => void run('Surveying the city model: roads, water, buildings…', async () => {
-		const init = buildCityInit(engine!.getScene(), engine!.getGrid(), name, (Math.random() * 2 ** 31) | 0);
+	const onNew = (name: string) => void run('Laying out Copenhagen: streets, harbour, buildings, metro…', async () => {
+		const init = await buildCityInit(engine!.getGrid(), name, (Math.random() * 2 ** 31) | 0);
 		return SimClient.create(crypto.randomUUID(), init);
 	});
 	const onOpen = (id: string) => void run('Loading city and replaying recent changes…', () => SimClient.load(id));

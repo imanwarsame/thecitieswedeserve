@@ -21,20 +21,20 @@ const presets: Record<string, EnvironmentPreset> = {
 	sunset: {
 		backgroundColor: 0xc8c8c8,           // cool gray
 		fogColor: 0xc8c8c8,
-		fogInnerRadius: 1000,
-		fogOuterRadius: 2000,
+		fogInnerRadius: 2600,
+		fogOuterRadius: 5200,
 	},
 	dusk: {
 		backgroundColor: 0x585868,           // cool dark gray
 		fogColor: 0x585868,
-		fogInnerRadius: 1000,
-		fogOuterRadius: 2000,
+		fogInnerRadius: 2600,
+		fogOuterRadius: 5200,
 	},
 	night: {
 		backgroundColor: 0x282830,           // deep charcoal
 		fogColor: 0x282830,
-		fogInnerRadius: 800,
-		fogOuterRadius: 1800,
+		fogInnerRadius: 2400,
+		fogOuterRadius: 4800,
 	},
 	foggy: {
 		backgroundColor: 0xebebeb,           // neutral fog

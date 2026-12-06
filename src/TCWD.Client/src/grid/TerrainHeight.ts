@@ -51,8 +51,8 @@ function noise2(x: number, y: number): number {
 
 /* ── public API ─────────────────────────────────────────────────── */
 
-/** Max terrain height (world units). Gentle — about 3% of hex radius. */
-const AMPLITUDE = GridConfig.townHexRadius * 0.03;
+/** Max terrain height (world units), used for the base's cliff sides. */
+const AMPLITUDE = 24;
 
 /** Wavelength of the primary noise octave. */
 const SCALE1 = GridConfig.townHexRadius * 0.6;

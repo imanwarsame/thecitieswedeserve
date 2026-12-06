@@ -19,17 +19,18 @@ export const GridConfig = {
 	/* ── Town mode (Townscaper pipeline) ───────────────────────────── */
 
 	/**
-	 * Circumradius of the flat-topped hex boundary (metres).
-	 * 1000 → hex width 2000m, covers most of the Forma city (4352m × 1784m).
+	 * Circumradius of the flat-topped hex boundary (metres). Must match the
+	 * radius the city file was cut to (tools/osm-import/convert.mjs, R).
+	 * 2250 → 4.5 km east–west, 3.9 km north–south: inner Copenhagen.
 	 */
-	townHexRadius: 800,
+	townHexRadius: 2250,
 
 	/**
 	 * Triangle edge length for the base lattice (metres).
 	 * 20 → cells ~20m across (building-footprint scale).
 	 * Forma buildings: 8-25m footprint → buildings span 1-2 cells.
 	 */
-	townTriEdge: 12,
+	townTriEdge: 28,
 
 	/**
 	 * Global Laplacian relaxation iterations (smoothing).

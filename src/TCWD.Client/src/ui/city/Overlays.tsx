@@ -137,6 +137,8 @@ export function ViewControls() {
 			<button type="button" className={s.btn} title="Reset to default view" aria-label="Reset view" onClick={() => cam.resetRotation()}><Compass size={15} /></button>
 			<button type="button" className={s.btn} title="Rotate right  ]" aria-label="Rotate view right" onClick={() => cam.rotateBy(-Math.PI / 4)}><RotateCw size={15} /></button>
 			<span className={s.viewHint} title="Right-drag rotates and tilts · WASD, arrow keys or middle-drag pan · wheel zooms">Right-drag to turn</span>
+			<span className={s.viewSep} aria-hidden="true" />
+			<a className={s.viewHint} href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a>
 		</div>
 	);
 }

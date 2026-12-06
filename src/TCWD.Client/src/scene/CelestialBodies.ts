@@ -3,19 +3,21 @@ import { SceneGraph } from './SceneGraph';
 import type { WorldClock } from '../gameplay/WorldClock';
 
 /** Latitude in degrees — affects sun arc height and seasonal variation. */
-const LATITUDE = 51.5; // London-esque
-
-/** Orbital radius from the scene origin (metres). */
-const ORBIT_RADIUS = 1600;
-
-/** Minimum altitude (below this the body is "below horizon"). */
-const HORIZON_Y = -40;
+const LATITUDE = 55.68; // Copenhagen
 
 /**
- * Rotate the azimuth by 45° so the arc goes diagonally across the scene
- * (SE → NW) instead of due south, looks natural in isometric view.
+ * Radius of the sky dome around the map centre (metres): beyond the map's edge, so the
+ * bodies sit behind the city like a horizon. They are fixed in the world, so they pan
+ * with the map like everything else. Only bodies in the half of the sky the camera
+ * faces are drawn, which keeps them in front of the camera.
  */
-const AZIMUTH_OFFSET = Math.PI / 4;
+const ORBIT_RADIUS = 4200;
+
+/** Minimum height (below this the body is "below horizon"). */
+const HORIZON_Y = -25;
+
+/** Extra rotation of the sky. Zero: the map is real, so the sun keeps its true bearing. */
+const AZIMUTH_OFFSET = 0; // the map is real: north is -z, east is +x
 
 const DEG2RAD = Math.PI / 180;
 
@@ -52,7 +54,7 @@ function sunPosition(hour: number, dayOfYear: number): { altitude: number; azimu
 function celestialToWorld(altitude: number, azimuth: number, radius: number, out: THREE.Vector3): void {
 	const y = Math.sin(altitude) * radius;
 	const proj = Math.cos(altitude) * radius;
-	const x = -proj * Math.sin(azimuth);
+	const x = proj * Math.sin(azimuth); // azimuth clockwise from north; east = +x
 	const z = -proj * Math.cos(azimuth);
 	out.set(x, y, z);
 }
@@ -65,7 +67,7 @@ function createSunMesh(): THREE.Group {
 
 	const core = new THREE.Mesh(
 		new THREE.SphereGeometry(30, 24, 24),
-		new THREE.MeshBasicMaterial({ color: 0xf0f0f0 }),
+		new THREE.MeshBasicMaterial({ color: 0xf0f0f0, fog: false }),
 	);
 	group.add(core);
 
@@ -76,6 +78,7 @@ function createSunMesh(): THREE.Group {
 			transparent: true,
 			opacity: 0.25,
 			depthWrite: false,
+			fog: false,
 		}),
 	);
 	group.add(glow);
@@ -87,6 +90,7 @@ function createSunMesh(): THREE.Group {
 			transparent: true,
 			opacity: 0.08,
 			depthWrite: false,
+			fog: false,
 		}),
 	);
 	group.add(halo);
@@ -100,7 +104,7 @@ function createMoonMesh(): THREE.Group {
 
 	const core = new THREE.Mesh(
 		new THREE.SphereGeometry(20, 20, 20),
-		new THREE.MeshBasicMaterial({ color: 0x9aa4bf }),
+		new THREE.MeshBasicMaterial({ color: 0x9aa4bf, fog: false }),
 	);
 	group.add(core);
 
@@ -111,6 +115,7 @@ function createMoonMesh(): THREE.Group {
 			transparent: true,
 			opacity: 0.08,
 			depthWrite: false,
+			fog: false,
 		}),
 	);
 	group.add(glow);
@@ -126,6 +131,7 @@ export class CelestialBodies {
 	private worldClock: WorldClock | null = null;
 	private readonly sunPos = new THREE.Vector3();
 	private readonly moonPos = new THREE.Vector3();
+	private readonly forward = new THREE.Vector3(-1, -1, -1).normalize();
 
 	constructor() {
 		this.sun = createSunMesh();
@@ -142,6 +148,23 @@ export class CelestialBodies {
 		this.worldClock = clock;
 	}
 
+	/**
+	 * Follow the camera's facing. A body in the half of the sky behind the viewer is
+	 * hidden: drawn there it would hang in front of the city (the camera is
+	 * orthographic), where a real sun could never be seen.
+	 */
+	setView(camera: THREE.Camera): void {
+		camera.getWorldDirection(this.forward);
+		this.place();
+	}
+
+	private place(): void {
+		this.sun.position.copy(this.sunPos);
+		this.moon.position.copy(this.moonPos);
+		this.sun.visible = this.sunPos.y > HORIZON_Y && this.sunPos.dot(this.forward) > 0;
+		this.moon.visible = this.moonPos.y > HORIZON_Y && this.moonPos.dot(this.forward) > 0;
+	}
+
 	/** Returns the current sun world-space position (for directional light alignment). */
 	getSunPosition(): THREE.Vector3 {
 		return this.sunPos;
@@ -156,16 +179,13 @@ export class CelestialBodies {
 		// ── Sun ──
 		const { altitude: sunAlt, azimuth: sunAz } = sunPosition(hour, dayOfYear);
 		celestialToWorld(sunAlt, sunAz, ORBIT_RADIUS, this.sunPos);
-		this.sun.position.copy(this.sunPos);
-		this.sun.visible = this.sunPos.y > HORIZON_Y;
 
 		// ── Moon ── offset by ~12 hours + opposite seasonal declination
 		const moonHour = (hour + 12) % 24;
 		const moonDayOffset = (dayOfYear + 182) % 365;
 		const { altitude: moonAlt, azimuth: moonAz } = sunPosition(moonHour, moonDayOffset);
 		celestialToWorld(moonAlt, moonAz, ORBIT_RADIUS, this.moonPos);
-		this.moon.position.copy(this.moonPos);
-		this.moon.visible = this.moonPos.y > HORIZON_Y;
+		this.place();
 	}
 
 	dispose(): void {

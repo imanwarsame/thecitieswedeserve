@@ -16,7 +16,10 @@ export class Terrain {
 		patchMaterialUniforms(groundMat);
 		this.groundPlane = new THREE.Mesh(groundGeo, groundMat);
 		this.groundPlane.position.y = -0.01; // just below grid lines to avoid z-fight
-		this.groundPlane.receiveShadow = true;
+		// Not a shadow receiver any more: the map's own surfaces (ground, roads, buildings)
+		// take the shadows, and on this endless plane low-sun self-shadowing (acne) tinted
+		// a band of the empty ground grey, outlining the shadow map's coverage.
+		this.groundPlane.receiveShadow = false;
 		this.groundPlane.name = 'shadowGround';
 		graph.addToGroup('terrain', this.groundPlane);
 

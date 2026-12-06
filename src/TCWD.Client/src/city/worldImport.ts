@@ -1,129 +1,86 @@
-import * as THREE from 'three';
-import type { GameScene } from '../scene/GameScene';
 import type { BuiltGrid } from '../grid/GridBuilder';
 import type { BaselineBuildingDef, ParcelDef, WorldDef } from '../sim/state';
 import type { BuildingKind, Vec2 } from '../sim/core/types';
 import type { CityInit } from '../sim/create';
-import { WorldIndex } from '../sim/world';
+import type { TransitDef } from '../sim/transit/importTransit';
+import { GROUND_WATER, groundAt, loadCityFile, osmRef, ringArea, type CityFile, type CityKindCode } from './cityFile';
 
 /**
- * Turn the loaded 3D world into simulation input: grid cells → parcels,
- * water meshes → triangles, road meshes → polygons, city-model buildings →
- * baseline buildings. Runs once when founding a new city.
+ * Turn the real-city file into simulation input: grid cells → parcels (water
+ * from the ground raster), streets → road graph, footprints → baseline
+ * buildings, metro + S-train → starting transit. Runs once when founding.
  */
-const KIND_BY_CATALOG: Record<string, BuildingKind> = {
-	housing: 'residential',
-	buildings: 'office',
-	comercial: 'commercial',
-	leasure: 'leisure',
-	school: 'school',
+const KIND: Record<Exclude<CityKindCode, 'none'>, BuildingKind> = {
+	res: 'residential',
+	com: 'commercial',
+	off: 'office',
+	ind: 'industrial',
+	sch: 'school',
+	lei: 'leisure',
 };
 
-export function buildWorldDef(scene: GameScene, grid: BuiltGrid): WorldDef {
-	const waterTris: Vec2[][] = [];
-	const water = scene.getFormaModel('water');
-	if (water) forEachWorldTriangle(water, (a, b, c) => waterTris.push([a, b, c]));
-	const bounds = { minX: grid.bounds.minX, maxX: grid.bounds.maxX, minZ: grid.bounds.minY, maxZ: grid.bounds.maxY };
-	const waterIndex = new WorldIndex({ parcels: [], waterTris, bounds });
+/** Real timetable frequency, minutes between trains (daytime). */
+const HEADWAY_MIN = { metro: 4, stog: 10 };
 
+export function buildWorldDef(file: CityFile, grid: BuiltGrid): WorldDef {
 	const parcels: ParcelDef[] = grid.cells.map(c => ({
 		id: c.index,
 		x: c.center.x,
 		z: c.center.y,
 		area: polygonArea(c.vertices.map(v => ({ x: v.x, z: v.y }))),
 		neighbors: c.neighbors.slice(),
-		water: waterIndex.isWater({ x: c.center.x, z: c.center.y }),
+		water: groundAt(file, c.center.x, c.center.y) === GROUND_WATER,
 	}));
-
+	const waterTris: Vec2[][] = [];
+	for (const [x0, z0, x1, z1] of file.waterRects) {
+		waterTris.push([{ x: x0, z: z0 }, { x: x1, z: z0 }, { x: x1, z: z1 }]);
+		waterTris.push([{ x: x0, z: z0 }, { x: x1, z: z1 }, { x: x0, z: z1 }]);
+	}
+	const bounds = { minX: grid.bounds.minX, maxX: grid.bounds.maxX, minZ: grid.bounds.minY, maxZ: grid.bounds.maxY };
 	return { parcels, waterTris, bounds };
 }
 
-export function extractRoadPolygons(scene: GameScene): Vec2[][] {
-	const roads = scene.getFormaModel('roads');
-	if (!roads) return [];
-	roads.updateMatrixWorld(true);
-	const out: Vec2[][] = [];
-	const v = new THREE.Vector3();
-	roads.traverse(obj => {
-		if (!(obj instanceof THREE.Mesh)) return;
-		const pos = obj.geometry.getAttribute('position');
-		if (!pos) return;
-		const seen = new Set<string>();
-		const poly: Vec2[] = [];
-		for (let i = 0; i < pos.count; i++) {
-			v.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
-			const key = `${v.x.toFixed(1)},${v.z.toFixed(1)}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			poly.push({ x: v.x, z: v.z });
+export function baselineBuildings(file: CityFile): BaselineBuildingDef[] {
+	const out: BaselineBuildingDef[] = [];
+	file.buildings.forEach((b, i) => {
+		if (b.k === 'none') return;
+		const outer = b.r[0];
+		const footprint = ringArea(outer) - b.r.slice(1).reduce((s, h) => s + ringArea(h), 0);
+		if (footprint < 30) return;
+		let x = 0, z = 0;
+		const n = outer.length / 2;
+		for (let k = 0; k < n; k++) { x += outer[k * 2]; z += outer[k * 2 + 1]; }
+		x /= n; z /= n;
+		out.push({ ref: osmRef(i), kind: KIND[b.k], x, z, footprint, heightM: b.h });
+		// Shops and cafés under flats: a one-storey commercial unit sharing the building.
+		if (b.k === 'res' && b.s > 0) {
+			out.push({ ref: `${osmRef(i)}:shops`, kind: 'commercial', x, z, footprint: Math.min(footprint, b.s * 120), heightM: 3.2 });
 		}
-		if (poly.length >= 3) out.push(poly);
 	});
 	return out;
 }
 
-/** Key used to find a baseline building's mesh again: `${catalogId}:${index}`. */
-export function baselineRef(catalogId: string, index: number): string {
-	return `${catalogId}:${index}`;
-}
-
-export function extractBaselineBuildings(scene: GameScene): BaselineBuildingDef[] {
-	const out: BaselineBuildingDef[] = [];
-	const box = new THREE.Box3();
-	const size = new THREE.Vector3();
-	const center = new THREE.Vector3();
-	for (const entry of scene.getFormaManifest()) {
-		const kind = KIND_BY_CATALOG[entry.catalogId];
-		if (!kind) continue;
-		entry.meshes.forEach((mesh, i) => {
-			box.setFromObject(mesh);
-			if (box.isEmpty()) return;
-			box.getSize(size);
-			box.getCenter(center);
-			const footprint = size.x * size.z * 0.7;
-			if (footprint < 30) return;
-			out.push({ ref: baselineRef(entry.catalogId, i), kind, x: center.x, z: center.z, footprint, heightM: Math.max(3, size.y) });
-		});
-	}
-	return out;
-}
-
-export function buildCityInit(scene: GameScene, grid: BuiltGrid, name: string, seed: number): CityInit {
+export function transitDef(file: CityFile): TransitDef {
 	return {
-		name,
-		seed,
-		world: buildWorldDef(scene, grid),
-		roadPolygons: extractRoadPolygons(scene),
-		baselineBuildings: extractBaselineBuildings(scene),
+		stations: file.stations.map(s => ({ name: s.name, x: s.x, z: s.z, y: s.y })),
+		tracks: file.tracks,
+		lines: file.lines.map(l => ({ name: l.name, color: l.color, stops: l.stops, circular: l.circular, headwayMin: HEADWAY_MIN[l.kind] / Math.max(1, l.services ?? 1) })),
 	};
 }
 
-/** Map baseline refs back to meshes for the renderer. */
-export function baselineMeshMap(scene: GameScene): Map<string, THREE.Mesh> {
-	const map = new Map<string, THREE.Mesh>();
-	for (const entry of scene.getFormaManifest()) {
-		entry.meshes.forEach((m, i) => map.set(baselineRef(entry.catalogId, i), m));
-	}
-	return map;
+export function cityInitFromFile(file: CityFile, grid: BuiltGrid, name: string, seed: number): CityInit {
+	return {
+		name,
+		seed,
+		world: buildWorldDef(file, grid),
+		roadGraph: file.roads,
+		baselineBuildings: baselineBuildings(file),
+		transit: transitDef(file),
+	};
 }
 
-function forEachWorldTriangle(root: THREE.Object3D, fn: (a: Vec2, b: Vec2, c: Vec2) => void): void {
-	root.updateMatrixWorld(true);
-	const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3();
-	root.traverse(obj => {
-		if (!(obj instanceof THREE.Mesh)) return;
-		const pos = obj.geometry.getAttribute('position');
-		if (!pos) return;
-		const idx = obj.geometry.getIndex();
-		const count = idx ? idx.count : pos.count;
-		for (let i = 0; i + 2 < count; i += 3) {
-			const ia = idx ? idx.getX(i) : i, ib = idx ? idx.getX(i + 1) : i + 1, ic = idx ? idx.getX(i + 2) : i + 2;
-			va.fromBufferAttribute(pos, ia).applyMatrix4(obj.matrixWorld);
-			vb.fromBufferAttribute(pos, ib).applyMatrix4(obj.matrixWorld);
-			vc.fromBufferAttribute(pos, ic).applyMatrix4(obj.matrixWorld);
-			fn({ x: va.x, z: va.z }, { x: vb.x, z: vb.z }, { x: vc.x, z: vc.z });
-		}
-	});
+export async function buildCityInit(grid: BuiltGrid, name: string, seed: number): Promise<CityInit> {
+	return cityInitFromFile(await loadCityFile(), grid, name, seed);
 }
 
 function polygonArea(pts: Vec2[]): number {

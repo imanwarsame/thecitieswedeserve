@@ -14,7 +14,8 @@ import type { RngState } from './core/rng';
  * Collections indexed by id are dense arrays with `null` holes for deleted
  * entries, so iteration order (and therefore the simulation) is deterministic.
  */
-export const SAVE_VERSION = 1;
+/** 2: the real Copenhagen map (OSM). Version-1 saves were founded on the old Nørrebro model and its grid. */
+export const SAVE_VERSION = 2;
 
 // ── World (static) ────────────────────────────────────────────
 

@@ -10,7 +10,7 @@ import s from './hud.module.css';
  */
 export function CityPicker({ onNew, onOpen, busy, error }: { onNew: (name: string) => void; onOpen: (id: string) => void; busy: string | null; error: string | null }) {
 	const [cities, setCities] = useState<CityMeta[] | null>(null);
-	const [name, setName] = useState('Nørrebro Study');
+	const [name, setName] = useState('Copenhagen');
 
 	const refresh = () => { CityStore.list().then(setCities, () => setCities([])); };
 	useEffect(refresh, []);
@@ -30,6 +30,7 @@ export function CityPicker({ onNew, onOpen, busy, error }: { onNew: (name: strin
 						<button type="submit" className={`${s.btn} ${s.btnPrimary}`} disabled={!!busy || !name.trim()}>Found city</button>
 					</div>
 				</form>
+				<p className={s.hint}>Founded on the real inner city: about 4.5 × 3.9 km of streets, harbour, 8,700 buildings and the metro and S-train as they run today. Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>.</p>
 				{busy && <p className={`${s.hint} ${s.loading}`}>{busy}</p>}
 				{error && <p className={s.problem}>{error}</p>}
 				<div className={s.field}>

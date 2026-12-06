@@ -76,7 +76,8 @@ export class Engine {
 		// Geometry factory
 		this.geometryFactory = new GeometryFactory(this.materialRegistry);
 
-		await this.assetManager.preload();
+		// Only models still in use: the city itself comes from the real-city file.
+		await this.assetManager.preload(['wind-turbine']);
 
 		// Build the organic grid
 		this.grid = buildGrid();
@@ -136,10 +137,8 @@ export class Engine {
 			const cameraTarget = this.cameraController.getTargetPosition();
 			env.setFogCenter(cameraTarget);
 			const lighting = gameScene.getLighting();
-			lighting.setShadowCenter(cameraTarget);
-			// Cover what's on screen: the ground view is stretched vertically by the camera tilt.
-			const cam = this.isoCamera.getCamera();
-			lighting.setShadowExtent(Math.max(cam.right, cam.top / 0.55) / cam.zoom * 1.1);
+			lighting.fitShadowToView(this.isoCamera.getCamera(), cameraTarget);
+			gameScene.getCelestialBodies().setView(this.isoCamera.getCamera());
 
 			// Adaptive grid: fade lines with zoom
 			const zoom = this.isoCamera.getZoom();

@@ -1,4 +1,4 @@
-import type { RoadClass, Vec2 } from '../core/types';
+import type { Grade, RoadClass, Vec2 } from '../core/types';
 import type { NetworkState } from '../state';
 import { NetworkIndex, addNode, addSegment, pruneOrphanNodes, splitSegment } from './Network';
 import { segmentIntersection } from '../core/geometry';
@@ -215,4 +215,35 @@ function centroid(poly: readonly Vec2[]): Vec2 {
 	let x = 0, z = 0;
 	for (const p of poly) { x += p.x; z += p.z; }
 	return { x: x / poly.length, z: z / poly.length };
+}
+
+/**
+ * A road graph that already has centrelines (city file from OpenStreetMap).
+ * nodes: [x, z, y]; segs: [a, b, class, lanes per direction (0 = default), one-way, grade, speed km/h (0 = default)].
+ */
+export interface RoadGraphDef {
+	nodes: number[][];
+	segs: number[][];
+}
+
+const CLASS_BY_INDEX: readonly RoadClass[] = ['local', 'collector', 'arterial', 'highway'];
+export const GRADE_BY_INDEX: readonly Grade[] = ['ground', 'bridge', 'elevated', 'tunnel'];
+
+export function buildRoadGraph(net: NetworkState, g: RoadGraphDef): BaselineResult {
+	const ids = g.nodes.map(([x, z, y]) => addNode(net, x, z, y ?? 0));
+	let segments = 0, skipped = 0;
+	for (const [a, b, c, lanes, oneWay, grade, speed] of g.segs) {
+		const cls = CLASS_BY_INDEX[c] ?? 'local';
+		const spec = ROAD_SPECS[cls];
+		if (ids[a] === undefined || ids[b] === undefined || a === b) { skipped++; continue; }
+		addSegment(net, ids[a], ids[b], {
+			kind: 'road', roadClass: cls,
+			lanes: Math.min(spec.maxLanes, Math.max(1, lanes || spec.defaultLanes)),
+			oneWay: !!oneWay,
+			speedKmh: speed > 0 ? Math.min(130, Math.max(10, speed)) : spec.defaultSpeedKmh,
+			grade: GRADE_BY_INDEX[grade] ?? 'ground',
+		});
+		segments++;
+	}
+	return { segments, nodes: ids.length, skipped };
 }

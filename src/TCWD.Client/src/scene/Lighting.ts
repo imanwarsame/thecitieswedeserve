@@ -4,6 +4,7 @@ import { Palette } from '../rendering/Palette';
 import { WorldClock } from '../gameplay/WorldClock';
 import type { CelestialBodies } from './CelestialBodies';
 import { loadHdr } from '../assets/loaders/HdrLoader';
+import { GridConfig } from '../grid/GridConfig';
 
 const LIGHTING_KEYS: {
 	hour: number;
@@ -32,6 +33,18 @@ const SUN_HEIGHT = 1500;
 const MOON_ORBIT_RADIUS = 1800;
 const MOON_HEIGHT = 1200;
 
+/** Tallest building to keep inside the shadow box (metres). */
+const CASTER_TOP = 120;
+/** Slack beyond the screen edge, for shadows cast in from just off screen. */
+const SHADOW_MARGIN = 60;
+/** Largest half-size of the shadow box (the whole map fits); at 4096² ~1.3 m per texel. */
+const SHADOW_MAX = 2700;
+
+const _X = new THREE.Vector3(1, 0, 0);
+const _Y = new THREE.Vector3(0, 1, 0);
+const _fwd = new THREE.Vector3();
+const _p = new THREE.Vector3();
+const _q = new THREE.Vector3();
 const _colorA = new THREE.Color();
 const _colorB = new THREE.Color();
 const _colorResult = new THREE.Color();
@@ -45,7 +58,9 @@ export class Lighting {
 	private readonly shadowCenter = new THREE.Vector3();
 	/** Sun/moon direction as an offset from the shadow centre (keeps light direction fixed while panning). */
 	private readonly lightOffset = new THREE.Vector3(1, 1, 0.3);
-	private shadowExtent = 400;
+	private shadowHalfW = 400;
+	private shadowHalfH = 400;
+	private lightDistance = 2500;
 	private readonly _snap = { right: new THREE.Vector3(), up: new THREE.Vector3(), dir: new THREE.Vector3() };
 	private lastHour = -1;
 
@@ -132,22 +147,72 @@ export class Lighting {
 	setCelestialBodies(_cb: CelestialBodies): void {
 	}
 
-	setShadowCenter(pos: THREE.Vector3): void {
-		this.shadowCenter.copy(pos);
+	/**
+	 * Size and centre the shadow map on what the camera sees of the map. The screen's
+	 * footprint on the ground is measured in the light's own frame (sun-aligned, not
+	 * screen-aligned), so no corner of the screen falls outside the shadow box. The
+	 * footprint is then clipped to the map: zoomed far out the view is far bigger than
+	 * the city, and a box sized to the view would be either too coarse or, capped and
+	 * centred on the camera, have an edge sliding across the city while panning.
+	 */
+	fitShadowToView(camera: THREE.OrthographicCamera, target: THREE.Vector3): void {
+		const { right, up, dir } = this.lightBasis();
+		camera.updateMatrixWorld();
+		const fwd = _fwd.set(0, 0, -1).transformDirection(camera.matrixWorld);
+		const view = [Infinity, -Infinity, Infinity, -Infinity]; // r min/max, u min/max
+		const add = (b: number[], p: THREE.Vector3) => {
+			const r = p.dot(right), u = p.dot(up);
+			b[0] = Math.min(b[0], r); b[1] = Math.max(b[1], r);
+			b[2] = Math.min(b[2], u); b[3] = Math.max(b[3], u);
+		};
+		if (Math.abs(fwd.y) > 1e-4) {
+			for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+				_p.set(sx, sy, -1).unproject(camera); // a point on the near plane; the view ray runs along fwd
+				for (const y of [0, CASTER_TOP]) add(view, _q.copy(_p).addScaledVector(fwd, (y - _p.y) / fwd.y));
+			}
+		}
+		// The map: a flat-topped hexagon, with room for the tallest buildings.
+		const map = [Infinity, -Infinity, Infinity, -Infinity];
+		const R = GridConfig.townHexRadius + SHADOW_MARGIN;
+		for (let k = 0; k < 6; k++) {
+			const a = (k * Math.PI) / 3;
+			for (const y of [0, CASTER_TOP]) add(map, _q.set(Math.cos(a) * R, y, Math.sin(a) * R));
+		}
+		const rMin = Math.max(view[0] - SHADOW_MARGIN, map[0]), rMax = Math.min(view[1] + SHADOW_MARGIN, map[1]);
+		const uMin = Math.max(view[2] - SHADOW_MARGIN, map[2]), uMax = Math.min(view[3] + SHADOW_MARGIN, map[3]);
+		if (!(rMax > rMin && uMax > uMin)) return; // looking off the map: nothing to shade
+		this.shadowCenter.set(0, 0, 0)
+			.addScaledVector(right, (rMin + rMax) / 2)
+			.addScaledVector(up, (uMin + uMax) / 2)
+			.addScaledVector(dir, target.dot(dir));
+		const hw = THREE.MathUtils.clamp((rMax - rMin) / 2, 150, SHADOW_MAX);
+		const hh = THREE.MathUtils.clamp((uMax - uMin) / 2, 150, SHADOW_MAX);
+		// Hysteresis: grow at once, shrink only when well oversized, so it isn't reprojected every frame.
+		const keep = (cur: number, need: number) => need <= cur && need > cur * 0.8;
+		if (!keep(this.shadowHalfW, hw) || !keep(this.shadowHalfH, hh)) {
+			this.shadowHalfW = Math.min(hw * 1.05, SHADOW_MAX);
+			this.shadowHalfH = Math.min(hh * 1.05, SHADOW_MAX);
+			const cam = this.directional.shadow.camera;
+			cam.left = -this.shadowHalfW; cam.right = this.shadowHalfW;
+			cam.top = this.shadowHalfH; cam.bottom = -this.shadowHalfH;
+			// The light sits this far back along its direction; the depth range must span the whole box.
+			this.lightDistance = Math.max(this.shadowHalfW, this.shadowHalfH) * 1.5 + 500;
+			cam.near = 1;
+			cam.far = this.lightDistance * 2;
+			cam.updateProjectionMatrix();
+			// Bias scales with texel size so acne/peter-panning stay balanced at any extent.
+			this.directional.shadow.normalBias = 0.2 * (Math.max(this.shadowHalfW, this.shadowHalfH) / 400);
+		}
 		this.placeLight();
 	}
 
-	/** Half-size of the shadow map's coverage in metres; follow the visible area so its edge never shows. */
-	setShadowExtent(halfSize: number): void {
-		const h = THREE.MathUtils.clamp(halfSize, 150, 1500);
-		if (Math.abs(h - this.shadowExtent) / this.shadowExtent < 0.08) return;
-		this.shadowExtent = h;
-		const cam = this.directional.shadow.camera;
-		cam.left = -h; cam.right = h; cam.top = h; cam.bottom = -h;
-		cam.updateProjectionMatrix();
-		// Bias scales with texel size so acne/peter-panning stay balanced at any extent.
-		this.directional.shadow.normalBias = 0.2 * (h / 400);
-		this.placeLight();
+	/** The light's view basis: dir points from the light into the scene. */
+	private lightBasis(): { right: THREE.Vector3; up: THREE.Vector3; dir: THREE.Vector3 } {
+		const { right, up, dir } = this._snap;
+		dir.copy(this.lightOffset).normalize().negate();
+		right.crossVectors(dir, Math.abs(dir.y) > 0.99 ? _X : _Y).normalize();
+		up.crossVectors(right, dir).normalize();
+		return this._snap;
 	}
 
 	/**
@@ -156,19 +221,18 @@ export class Lighting {
 	 * don't crawl while the camera pans.
 	 */
 	private placeLight(): void {
-		const { right, up, dir } = this._snap;
-		dir.copy(this.lightOffset).normalize().negate();
-		right.crossVectors(dir, Math.abs(dir.y) > 0.99 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)).normalize();
-		up.crossVectors(right, dir).normalize();
-		const texel = (this.shadowExtent * 2) / this.directional.shadow.mapSize.width;
+		const { right, up, dir } = this.lightBasis();
+		const size = this.directional.shadow.mapSize.width;
+		const texW = (this.shadowHalfW * 2) / size;
+		const texH = (this.shadowHalfH * 2) / size;
 		const c = this.shadowCenter;
-		const r = Math.round(c.dot(right) / texel) * texel;
-		const u = Math.round(c.dot(up) / texel) * texel;
+		const r = Math.round(c.dot(right) / texW) * texW;
+		const u = Math.round(c.dot(up) / texH) * texH;
 		const d = c.dot(dir);
 		const snapped = new THREE.Vector3().addScaledVector(right, r).addScaledVector(up, u).addScaledVector(dir, d);
 		this.directional.target.position.copy(snapped);
 		this.directional.target.updateMatrixWorld();
-		this.directional.position.copy(snapped).add(this.lightOffset);
+		this.directional.position.copy(snapped).addScaledVector(dir, -this.lightDistance);
 	}
 
 	setDirectionalPosition(x: number, y: number, z: number): void {

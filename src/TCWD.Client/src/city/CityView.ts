@@ -9,7 +9,8 @@ import { NetworkRenderer } from '../rendering/city/NetworkRenderer';
 import { AgentRenderer } from '../rendering/city/AgentRenderer';
 import { BuildingRenderer } from '../rendering/city/BuildingRenderer';
 import { ParcelOverlay } from '../rendering/city/ParcelOverlay';
-import { baselineMeshMap } from './worldImport';
+import { GroundRenderer } from '../rendering/city/GroundRenderer';
+import { loadCityFile } from './cityFile';
 import { cityUi, summarisePlan } from './store';
 import { C3 } from '../rendering/city/palette3d';
 import { SurfaceFader } from '../rendering/city/SurfaceFader';
@@ -32,7 +33,8 @@ export class CityView {
 	private raycaster = new THREE.Raycaster();
 	private ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 	private hit = new THREE.Vector3();
-	private hiddenRoads: THREE.Object3D | undefined;
+	private groundLayer: GroundRenderer | null = null;
+	private disposed = false;
 	private pathPoints: Vec2[] = [];
 	private lastPreviewKey = '';
 	private lastHover: Vec2 | null = null;
@@ -51,18 +53,21 @@ export class CityView {
 		this.client = client;
 		const scene = engine.getScene();
 		const root = scene.root;
-		// The simulation's network replaces the static road meshes.
-		this.hiddenRoads = scene.getFormaModel('roads');
-		if (this.hiddenRoads) this.hiddenRoads.visible = false;
-
 		this.network = new NetworkRenderer(root, this.overlayScene);
 		this.agents = new AgentRenderer(root);
-		this.buildings = new BuildingRenderer(root, engine.getGrid(), baselineMeshMap(scene), engine.getModelFactory());
+		this.buildings = new BuildingRenderer(root, engine.getGrid(), engine.getModelFactory());
 		this.parcels = new ParcelOverlay(this.overlayScene, engine.getGrid());
 		engine.getRenderPipeline().setOverlayScene(this.overlayScene);
 		this.fader = new SurfaceFader(root, () => [this.network.underLayer, ...this.agents.undergroundObjects()]);
 		// Parcel grid and map layers live in the overlay scene; fade them too, but keep the drawing preview.
 		this.overlayFader = new SurfaceFader(this.overlayScene, () => [this.network.previewObject()], 0.25);
+
+		// The real city: water, parks and building footprints come from the city file.
+		loadCityFile().then(file => {
+			if (this.disposed) return;
+			this.groundLayer = new GroundRenderer(root, file);
+			this.buildings.setCityFile(file);
+		}).catch(e => console.error('[CityView] City map failed to load:', e));
 
 		const on = (ch: Parameters<SimClient['on']>[0], fn: () => void) => {
 			client.on(ch, fn);
@@ -448,7 +453,8 @@ export class CityView {
 		this.agents.dispose();
 		this.buildings.dispose();
 		this.parcels.dispose();
+		this.groundLayer?.dispose();
+		this.disposed = true;
 		this.engine.getRenderPipeline().removeOverlayScene(this.overlayScene);
-		if (this.hiddenRoads) this.hiddenRoads.visible = true;
 	}
 }

@@ -3,7 +3,8 @@ import type { Vec2 } from './core/types';
 import { SAVE_VERSION } from './state';
 import { createRng } from './core/rng';
 import { createNetwork } from './network/Network';
-import { buildBaselineRoads } from './network/baseline';
+import { buildBaselineRoads, buildRoadGraph, type RoadGraphDef } from './network/baseline';
+import { importTransit, type TransitDef } from './transit/importTransit';
 import { createEconomy } from './economy/economy';
 import { createTelemetry, computeSummary } from './telemetry/telemetry';
 import { Simulation } from './Simulation';
@@ -15,14 +16,17 @@ import { WorldIndex } from './world';
 
 /**
  * Found a new city from the imported world: parcels + water from the grid,
- * baseline roads from road polygons, baseline buildings from the city model.
+ * baseline roads (centreline graph, or road surface polygons to derive one
+ * from), baseline buildings, and optionally the existing rail network.
  */
 export interface CityInit {
 	name: string;
 	seed: number;
 	world: WorldDef;
-	roadPolygons: Vec2[][];
+	roadPolygons?: Vec2[][];
+	roadGraph?: RoadGraphDef;
 	baselineBuildings: BaselineBuildingDef[];
+	transit?: TransitDef;
 	/** Start time of day in minutes (default 06:00). */
 	startMinute?: number;
 }
@@ -57,7 +61,8 @@ export function emptyState(name: string, seed: number, world: WorldDef): SimStat
 
 export function createCity(init: CityInit): Simulation {
 	const st = emptyState(init.name, init.seed, init.world);
-	buildBaselineRoads(st.network, init.roadPolygons);
+	if (init.roadGraph) buildRoadGraph(st.network, init.roadGraph);
+	else buildBaselineRoads(st.network, init.roadPolygons ?? []);
 
 	const sim = new Simulation(st);
 	const world = new WorldIndex(init.world);
@@ -88,6 +93,7 @@ export function createCity(init: CityInit): Simulation {
 
 	st.agentScale = Math.max(1, Math.ceil((resCapacity * 0.85) / AGENTS.targetAgents));
 	st.tick = 0;
+	if (init.transit) importTransit(sim, init.transit);
 	sim.ensureDerived();
 	computeAccessibility(sim);
 	computeLandValues(sim);

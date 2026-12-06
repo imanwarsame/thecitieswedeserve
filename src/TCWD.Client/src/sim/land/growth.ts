@@ -5,6 +5,7 @@ import { KIND_SPECS, LAND, ROAD_SPECS, ZONE_MAX_LEVEL, ZONE_TO_KIND, SERVICE_CAP
 import { rand } from '../core/rng';
 import { counts, WORKPLACE_KINDS } from '../agents/population';
 import { computeAccessibility } from './accessibility';
+import { SpatialHash } from '../core/SpatialHash';
 
 /**
  * Daily land cycle (04:00):
@@ -30,17 +31,27 @@ export function computeLandValues(sim: Simulation): void {
 	const totalJobs = Math.max(1, totalCapacity(sim, WORKPLACE_KINDS));
 	const stopsMetro = st.network.nodes.filter(n => n?.stop === 'metro');
 	const stopsBus = st.network.nodes.filter(n => n?.stop === 'bus');
+	// Only parks, schools, industry and abandoned buildings move land value: index just those,
+	// and the access samples, so a big city doesn't scan thousands of buildings per parcel.
+	const amenities = new SpatialHash(300);
+	for (const b of st.buildings) {
+		if (b && (b.kind === 'park' || b.kind === 'school' || b.kind === 'industrial' || b.abandoned)) amenities.insertPoint(b.id, b.x, b.z);
+	}
+	const sampleHash = new SpatialHash(400);
+	samples.forEach((s, i) => { const n = st.network.nodes[s.node]; if (n) sampleHash.insertPoint(i, n.x, n.z); });
 
 	const valueAt = (p: Vec2, selfKind: BuildingKind | null): number => {
 		let v = LAND.baseLandValue;
 		// accessibility from nearest sample
 		let best = -1, bestD = Infinity;
-		for (let i = 0; i < samples.length; i++) {
+		const near = (i: number) => {
 			const n = st.network.nodes[samples[i].node];
-			if (!n) continue;
+			if (!n) return;
 			const d = (n.x - p.x) ** 2 + (n.z - p.z) ** 2;
 			if (d < bestD) { bestD = d; best = i; }
-		}
+		};
+		for (const i of sampleHash.query(p.x, p.z, 800)) near(i);
+		if (best < 0) for (let i = 0; i < samples.length; i++) near(i);
 		if (best >= 0) {
 			const s = samples[best];
 			v *= 1 + 0.9 * Math.min(1, s.jobs30 / totalJobs) + 0.35 * Math.min(1, s.carJobs30 / totalJobs);
@@ -54,8 +65,11 @@ export function computeLandValues(sim: Simulation): void {
 			if (d < LAND.busCatchmentM) { v += 10 * (1 - d / LAND.busCatchmentM); }
 		}
 		let parks = 0, schools = 0, industry = 0, abandoned = 0;
-		for (const b of sim.buildingsNear(p, LAND.schoolRadiusM)) {
+		for (const id of amenities.query(p.x, p.z, LAND.schoolRadiusM)) {
+			const b = st.buildings[id];
+			if (!b) continue;
 			const d = Math.hypot(b.x - p.x, b.z - p.z);
+			if (d > LAND.schoolRadiusM) continue;
 			if (b.kind === 'park' && d < LAND.parkRadiusM) parks++;
 			else if (b.kind === 'school') schools++;
 			else if (b.kind === 'industrial' && d < LAND.industryPollutionM && !b.abandoned) industry++;

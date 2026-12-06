@@ -6,11 +6,13 @@ import type { ModelFactory } from '../../assets/ModelFactory';
 import { KIND_SPECS } from '../../sim/config';
 import { createBuildingModel, type BuildingType } from '../BuildingModels';
 import { C3 } from './palette3d';
+import { FootprintBuildings } from './FootprintBuildings';
+import type { CityFile } from '../../city/cityFile';
 
 /**
  * Buildings from the worker's buildings mirror.
- *  - Baseline (city model) buildings keep their original meshes; demolished
- *    ones are hidden, abandoned ones greyed.
+ *  - Baseline buildings are the real city's footprints (FootprintBuildings),
+ *    extruded once; demolished ones are hidden, abandoned ones greyed.
  *  - Grown buildings are extruded parcel footprints whose height follows
  *    their level, merged into one mesh per rebuild.
  *  - Player-placed services use the procedural/GLB building models.
@@ -38,20 +40,18 @@ const GROWN_COLOR: Record<string, THREE.Color> = {
 export class BuildingRenderer {
 	readonly group = new THREE.Group();
 	private grid: BuiltGrid;
-	private baseline: Map<string, THREE.Mesh>;
-	private originalMat = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
-	private abandonedMat = new THREE.MeshStandardMaterial({ color: C3.building.abandoned, roughness: 1, fog: false });
+	private footprints: FootprintBuildings | null = null;
+	private lastBuildings: readonly (Building | null)[] = [];
 	private grown: THREE.Mesh;
 	private placed = new Map<number, THREE.Object3D>();
 	private modelFactory: ModelFactory | undefined;
-	/** Map from mesh → building id for picking (baseline + placed). */
+	/** Map from mesh → building id for picking (placed models). */
 	readonly meshToBuilding = new Map<THREE.Object3D, number>();
 	private grownIds: number[] = [];
 
-	constructor(parent: THREE.Object3D, grid: BuiltGrid, baseline: Map<string, THREE.Mesh>, modelFactory?: ModelFactory) {
+	constructor(parent: THREE.Object3D, grid: BuiltGrid, modelFactory?: ModelFactory) {
 		this.group.name = 'city-buildings';
 		this.grid = grid;
-		this.baseline = baseline;
 		this.modelFactory = modelFactory;
 		this.grown = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0, fog: false }));
 		this.grown.castShadow = true;
@@ -60,24 +60,25 @@ export class BuildingRenderer {
 		parent.add(this.group);
 	}
 
-	setBuildings(buildings: readonly (Building | null)[]): void {
-		// Baseline meshes: visible iff the building still exists.
+	/** The real city's footprints arrive once the city file has loaded. */
+	setCityFile(file: CityFile): void {
+		if (this.footprints) return;
+		this.footprints = new FootprintBuildings(file);
+		this.group.add(this.footprints.mesh);
+		this.applyFootprints();
+	}
+
+	private applyFootprints(): void {
+		if (!this.footprints) return;
 		const alive = new Map<string, Building>();
-		for (const b of buildings) if (b && b.ref) alive.set(b.ref, b);
+		for (const b of this.lastBuildings) if (b && b.ref) alive.set(b.ref, b);
+		this.footprints.update(alive);
+	}
+
+	setBuildings(buildings: readonly (Building | null)[]): void {
+		this.lastBuildings = buildings;
+		this.applyFootprints();
 		this.meshToBuilding.clear();
-		for (const [ref, mesh] of this.baseline) {
-			const b = alive.get(ref);
-			mesh.visible = !!b;
-			if (!b) continue;
-			this.meshToBuilding.set(mesh, b.id);
-			if (b.abandoned) {
-				if (!this.originalMat.has(mesh)) this.originalMat.set(mesh, mesh.material);
-				mesh.material = this.abandonedMat;
-			} else if (this.originalMat.has(mesh)) {
-				mesh.material = this.originalMat.get(mesh)!;
-				this.originalMat.delete(mesh);
-			}
-		}
 
 		// Placed service models
 		const seen = new Set<number>();
@@ -151,12 +152,10 @@ export class BuildingRenderer {
 	}
 
 	dispose(): void {
-		for (const [mesh, mat] of this.originalMat) mesh.material = mat;
-		for (const mesh of this.baseline.values()) mesh.visible = true;
+		this.footprints?.dispose();
 		for (const obj of this.placed.values()) obj.removeFromParent();
 		this.grown.geometry.dispose();
 		(this.grown.material as THREE.Material).dispose();
-		this.abandonedMat.dispose();
 		this.group.removeFromParent();
 	}
 }
