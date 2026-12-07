@@ -1,0 +1,9 @@
+{
+  "name": "tcwd-demo-video",
+  "private": true,
+  "type": "module",
+  "description": "Scripted capture of the social demo video from the running game.",
+  "dependencies": {
+    "playwright-core": "^1.65.2"
+  }
+}
