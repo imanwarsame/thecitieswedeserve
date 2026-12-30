@@ -17,7 +17,7 @@ export class Renderer {
 		this.renderer.toneMapping = THREE.NeutralToneMapping; // keeps brick and render true, rolls off sunlit whites
 		this.renderer.toneMappingExposure = 1;
 		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, EngineConfig.renderer.maxPixelRatio));
-		this.renderer.setSize(canvas.clientWidth, canvas.clientHeight);
+		this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
 
 		console.log('[Renderer] Initialized (WebGL2).');
 	}
@@ -27,7 +27,7 @@ export class Renderer {
 	}
 
 	resize(width: number, height: number): void {
-		this.renderer.setSize(width, height);
+		this.renderer.setSize(width, height, false);
 	}
 
 	dispose(): void {

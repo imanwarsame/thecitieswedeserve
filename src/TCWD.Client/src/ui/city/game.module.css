@@ -976,6 +976,63 @@
 	border-top: 1px solid var(--rule-faint);
 }
 
+/* ── Cost-benefit ────────────────────────────── */
+
+.cba {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.cbaBars {
+	display: grid;
+	grid-template-columns: auto 1fr auto;
+	align-items: center;
+	gap: 4px 8px;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+.cbaBars b {
+	text-align: right;
+	font-weight: 600;
+}
+
+.cbaTrack {
+	height: 10px;
+}
+
+.cbaTrack i {
+	display: block;
+	height: 100%;
+	min-width: 1px;
+	background: var(--graphite-3);
+	border-radius: 0 2px 2px 0;
+}
+
+.cbaTrack i[data-tone='good'] {
+	background: var(--ink-ok);
+}
+
+.cbaTrack i[data-tone='bad'] {
+	background: var(--redline);
+}
+
+.cbaMore summary {
+	cursor: pointer;
+	font-size: 12px;
+	min-height: 28px;
+	align-content: center;
+}
+
+.cbaMore .compare {
+	margin-bottom: 6px;
+}
+
+.cbaGroup :is(th, td) {
+	font-weight: 600 !important;
+}
+
 /* ── News and dialogs ────────────────────────── */
 
 .news {

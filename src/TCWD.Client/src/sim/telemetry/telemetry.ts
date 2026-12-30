@@ -1,3 +1,4 @@
+import { cutsAvoided } from '../game/costBenefit';
 import type { DistrictLoad, ImpactMetrics, ImpactReport, ImpactTarget, MetricsSummary, TelemetryState, Trip } from '../state';
 import type { Simulation } from '../Simulation';
 import type { Mode, Vec2 } from '../core/types';
@@ -7,7 +8,7 @@ import { BEHAVIOUR } from '../config';
 import { counts, WORKPLACE_KINDS } from '../agents/population';
 import { projectedNetPerMonth } from '../economy/economy';
 import { catchmentAt } from '../land/accessibility';
-import { districtOutlook, outlook, tightest, waterSources } from '../utilities/utilities';
+import { districtOutlook, firmSupply, outlook, tightest, waterSources } from '../utilities/utilities';
 import { cutsFelt } from '../game/approval';
 import { resolveSegments } from '../network/Network';
 
@@ -324,6 +325,14 @@ export function createImpact(sim: Simulation, label: string, pending: PendingImp
 		before: pending.before,
 		after: null,
 	});
+	const plant = target?.building !== undefined ? st.buildings[target.building] : null;
+	const firm = plant ? firmSupply(plant.kind, plant.rating) : 0;
+	if (plant && firm > 0) {
+		const utility = target!.kind === 'water' ? 'water' as const : 'power' as const;
+		// The outlook already counts the new plant from the month it opens; take it out to see the gap it fills.
+		const without = outlook(sim, utility).map(m => (plant.openAt <= (m.day + 0.7) * MINUTES_PER_DAY ? { ...m, have: m.have - firm } : m));
+		t.impacts[t.impacts.length - 1].avoided = cutsAvoided(utility, without, firm);
+	}
 	if (t.impacts.length > 30) t.impacts.shift();
 	return id;
 }

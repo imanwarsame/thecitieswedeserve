@@ -209,8 +209,9 @@ export class BuildingRenderer {
 			root.rotation.y = -0.6; // face the prevailing south-westerly
 		} else {
 			root = new THREE.Mesh(plantGeometry(b.kind), this.plantMat);
-			// Founded stations squeeze in between existing buildings.
-			if (b.origin === 'baseline') root.scale.setScalar(0.6);
+			// Fit the plot it was given; founded stations squeeze in between existing buildings.
+			const box = new THREE.Box3().setFromObject(root), w = box.max.x - box.min.x, d = box.max.z - box.min.z;
+			root.scale.setScalar(b.origin === 'baseline' ? 0.6 : Math.min(1, Math.sqrt((b.footprint * 0.95) / (w * d))));
 		}
 		root.position.set(b.x, 0.1, b.z);
 		root.traverse(o => { o.castShadow = true; o.receiveShadow = true; });

@@ -44,7 +44,7 @@ export function CityPicker({ onNew, onOpen, busy, error }: { onNew: (name: strin
 								<strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</strong>
 								<span className={s.muted}>
 									<span className={s.figure} style={{ fontSize: 11 }}>{monthLabel(c.day)} · {int(c.population)} pop · {money(c.cash)}</span>
-									{' · '}{new Date(c.updatedAt).toLocaleString()}
+									{' · '}{new Date(c.updatedAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}
 								</span>
 							</div>
 							<button type="button" className={`${s.btn} ${s.btnLine}`} style={{ marginLeft: 'auto' }} disabled={!!busy} onClick={() => onOpen(c.id)}>Open</button>

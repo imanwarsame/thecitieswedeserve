@@ -489,6 +489,8 @@ export interface ImpactReport {
 	/** Sim minute the change opened; equals createdAt for anything immediate. */
 	opensAt: number;
 	cost: number;
+	/** Plants: the shortage prevented in a year, as forecast when it was built (MWh or ML). */
+	avoided?: number;
 	/** Rate changes: which rate, and what it was, so slider drags merge into one report. */
 	policyKey?: string;
 	policyFrom?: string;

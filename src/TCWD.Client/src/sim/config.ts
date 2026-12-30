@@ -312,7 +312,7 @@ export const POLICY = {
 };
 
 export const ECONOMY = {
-	startingCash: 250_000_000,
+	startingCash: 150_000_000,
 	wageMonth: 4_330,
 	/** Schools, care, culture and administration per resident. */
 	coreServicesPerResidentMonth: 455,
@@ -321,9 +321,9 @@ export const ECONOMY = {
 	shopSpendPerVisit: 22,
 	freightValuePerTruck: 1_600,
 	/** Opening surplus per resident; the state's equalisation payment is set to land on it. */
-	openingSurplusPerResident: 38,
+	openingSurplusPerResident: 14,
 	/** Share of workers with a job once the founding hires are done. */
-	settledEmployment: 0.96,
+	settledEmployment: 0.98,
 	/** Typical bus/metro boardings per resident per day, until real ones are counted. */
 	expectedBoardings: 0.35,
 	loanRateAnnual: 0.04,
@@ -335,6 +335,37 @@ export const ECONOMY = {
 	serviceRadiusM: 2_500,
 	/** Months in the red before the state steps in. */
 	bankruptcyMonths: 6,
+};
+
+// ── Cost-benefit ──────────────────────────────────────────────
+
+/** What a project is worth to the city as a whole. Rounded values in the range European appraisals use. */
+export const APPRAISAL = {
+	years: 30,
+	discountRate: 0.035,
+	timePerHour: 16,
+	workdaysPerYear: 230,
+	/** Typical door-to-door time a bus or metro ride saves its passenger. */
+	minutesSavedPerRide: 6,
+	/** Car kilometres each ride takes off the road, and what each costs others in jams, noise and accidents. */
+	carKmAvoidedPerRide: 1.2,
+	carHarmPerKm: 0.25,
+	co2PerTonne: 120,
+	/** What a cut costs homes and businesses. */
+	powerCutPerMWh: 8_000,
+	waterCutPerML: 20_000,
+	/** Worth of supply held ready for a cold winter, a dry summer or a failure, a year. */
+	reservePerMW: 60_000,
+	reservePerMLDay: 300_000,
+	stationPerMW: 40_000,
+	stationPerMLDay: 80_000,
+	/** What an extra home is worth a year to those who would otherwise go without or pay more. */
+	homePerYear: 3_000,
+	visit: { park: 2.5, leisure: 8, school: 40 } as Partial<Record<BuildingKind, number>>,
+	/** Yearly road upkeep as a share of what it cost to build. */
+	roadUpkeepShare: 0.015,
+	/** Hours of peak in a day that a supply gap lasts. */
+	peakHours: 3,
 };
 
 // ── The term ──────────────────────────────────────────────────

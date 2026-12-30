@@ -33,7 +33,7 @@ page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
 await page.goto(url);
 await page.waitForSelector('text=Found city', { timeout: 120000 });
 await page.click('button:has-text("Found city")');
-await page.waitForSelector('text=Project', { timeout: 240000 });
+await page.waitForSelector('[data-testid=project]', { timeout: 240000 });
 await page.waitForTimeout(2000);
 
 const cdp = await page.context().newCDPSession(page);
@@ -49,6 +49,7 @@ await page.exposeFunction('__startCast', () => cdp.send('Page.startScreencast', 
 const result = await page.evaluate(async ({ SLOW, DURATION }) => {
 	const e = window.__engine, cc = e.getCameraController(), iso = e.getIsometricCamera(), view = e.getCity();
 	const { cityUi } = await import('/src/city/store.ts');
+	cityUi.set({ intro: false });
 	const key = k => window.dispatchEvent(new KeyboardEvent('keydown', { key: k }));
 	const sleep = ms => new Promise(r => setTimeout(r, ms));
 	const ms = v => Math.round(v * SLOW);
@@ -129,13 +130,13 @@ const result = await page.evaluate(async ({ SLOW, DURATION }) => {
 	// Lines of type: [from, to, big, small]
 	const lines = [
 		[0.15, 2.25, 'This is Copenhagen.', ''],
-		[2.45, 4.45, 'Street by street.', 'Central Copenhagen · 230,000 simulated residents'],
+		[2.45, 4.45, 'Street by street.', 'Central Copenhagen · 260,000 simulated residents'],
 		[4.8, 7.25, 'Every commute, simulated.', 'Morning rush hour, as it happens'],
 		[7.55, 8.5, 'Now change it.', ''],
-		[8.6, 10.75, 'Dig a metro line.', '¤2 million of tunnel under Nørrebro'],
+		[8.6, 10.75, 'Dig a metro line.', '€160 million of tunnel under Nørrebro'],
 		[10.9, 12.35, 'Add stations. Run trains.', ''],
 		[12.5, 15.5, 'Within an hour, people ride it.', 'Riders, fares and upkeep, counted live'],
-		[15.9, 18.8, 'Was it worth ¤2 million?', ''],
+		[15.9, 18.8, 'Was it worth €450 million?', ''],
 	];
 
 	// ── The intervention: metro line M5 across Nørrebro ──
@@ -171,6 +172,8 @@ const result = await page.evaluate(async ({ SLOW, DURATION }) => {
 	cityUi.setLayer({ net: 'volume' }); apply(7.3); await sleep(1200); cityUi.setLayer(null);
 	cityUi.set({ underground: true }); apply(10); await sleep(1500); cityUi.set({ underground: false });
 	cityUi.set({ panel: 'impacts' }); await sleep(500); cityUi.set({ panel: 'budget' }); await sleep(500); cityUi.set({ panel: 'none' });
+	// A four-station metro costs about €450 million, so borrow for it before the camera rolls.
+	for (const amount of [400_000_000, 50_000_000]) await view.client.command({ type: 'takeLoan', amount });
 	apply(0); await sleep(1500);
 
 	await window.__startCast(); await sleep(600);

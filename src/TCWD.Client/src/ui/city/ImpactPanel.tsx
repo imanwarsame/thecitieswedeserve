@@ -2,6 +2,7 @@ import { TRANSIT_SPECS } from '../../sim/config';
 import { monthLabel } from '../../sim/calendar';
 import type { ImpactMetrics, ImpactReport, ImpactTargetKind } from '../../sim/state';
 import { useCity, useSim } from './CityContext';
+import { CostBenefit } from './CostBenefit';
 import { clock, fig, int, last24, mins, money, pct } from './format';
 import { LineDiagnosis } from './LineDiagnosis';
 import { Sheet } from './Sheet';
@@ -65,7 +66,7 @@ export function ImpactPanel() {
 	const impacts = [...(client.telemetry?.impacts ?? [])].reverse();
 	return (
 		<Sheet title="Results">
-			<p className={g.quiet}>Everything you build or change is measured before, and again a month after it opens. City-wide figures also move with whatever else is going on.</p>
+			<p className={g.quiet}>Was it worth it? Each project gets a cost-benefit analysis, then the city measured before and a month after it opens. City-wide figures also move with whatever else is going on.</p>
 			{impacts.length === 0 && <p className={g.lead}>Nothing yet. Build something or change a tax, and what it did shows up here.</p>}
 			{impacts.map(r => <ImpactCard key={r.id} r={r} />)}
 		</Sheet>
@@ -116,6 +117,7 @@ function ImpactCard({ r }: { r: ImpactReport }) {
 				<p className={g.use}><b>{int(total)}</b> {use}{kind !== 'housing' && (now - r.opensAt < 1440 ? ' so far' : ' in the last 24 hours')}{kind === 'line' && client.lines.lines[r.lines[0]] ? `, paying ${money(total * TRANSIT_SPECS[client.lines.lines[r.lines[0]]!.mode].fare * (tel?.economy.policy.fareFactor ?? 1))}` : ''}</p>
 			)}
 			{!problem && !waiting && kind && kind !== 'housing' && use && hours.length > 1 && <UsageBars values={[...hours.slice(-23), live]} now={now} />}
+			{!problem && <CostBenefit r={r} now={now} />}
 			{!problem && !waiting && <BeforeAfter r={r} now={now} />}
 			{kind === 'line' && !problem && !waiting && <LineDiagnosis line={r.lines[0]} riders={total} />}
 		</article>

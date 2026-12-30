@@ -1,11 +1,13 @@
 import { useCityUi } from '../../city/store';
-import { HOUSING, KIND_SPECS } from '../../sim/config';
+import { HOUSING, KIND_SPECS, RAIL } from '../../sim/config';
 import { monthLabel } from '../../sim/calendar';
 import { BUILDING_NAME, effectText } from '../../sim/land/openings';
 import { firmSupply, tightest } from '../../sim/utilities/utilities';
 import { powerFactor, waterFactor } from '../../sim/utilities/demand';
+import { appraise, cutsAvoided, housingLines, rideBreakEven, roadBreakEven, serviceBreakEven, supplyLines } from '../../sim/game/costBenefit';
+import { cityRates, fundText, perEuro } from './appraisal';
 import { useSim } from './CityContext';
-import { fig, money, pct } from './format';
+import { fig, int, money, pct } from './format';
 import s from './hud.module.css';
 import g from './game.module.css';
 
@@ -25,6 +27,9 @@ export function PlanChip() {
 				<strong>{ui.tool === 'rail' ? 'Metro track' : 'Road'}</strong>
 				<span className={s.figure}>{p.length.toFixed(0)} m, {p.grades.map(x => GRADE_WORD[x] ?? x).join(' + ')}</span>
 				<span className={s.figure}>{money(p.cost)}</span>
+				{!p.errors.length && p.cost > 0 && <span>{ui.tool === 'rail'
+					? <>Worth it from about <b>{int(rideBreakEven('metro', p.cost, tel?.economy.policy.fareFactor ?? 1, p.length * RAIL.upkeepPerMetreMonth))}</b> riders a day, before trains and stations</>
+					: <>Worth it if it cuts the average commute by <b>{Math.max(1, Math.round(roadBreakEven(p.cost, tel?.summary?.employed ?? 0)))} seconds</b></>}</span>}
 				{p.errors.length > 0 ? <span className={s.warn}>{p.errors[0]}</span> : p.warnings.length > 0 && <span className={s.caution}>{p.warnings[0]}</span>}
 			</div>
 		);
@@ -58,6 +63,16 @@ export function PlanChip() {
 			effects.push(<span key="m">Spare {utility === 'power' ? 'power' : 'water'} at the tightest: {pct(a.margin)} → <b className={b.margin < 0 ? s.warn : s.ok}>{pct(b.margin)}</b></span>);
 		} else if (kind === 'solar') effects.push(<span key="m">Cuts bills and emissions, but does nothing after dark</span>);
 	} else effects.push(<span key="e">{kind === 'school' ? 'Adds ' : ''}{effectText({ kind, rating, capacity: kind === 'school' ? 600 : 0, homes: 0 })}</span>);
+
+	// What it is worth over 30 years against its price, on the same terms as Results.
+	const need = serviceBreakEven(kind);
+	if (need !== null) effects.push(<span key="cba">Worth its price from about <b>{int(need)}</b> visits a day</span>);
+	else if (cost > 0 && (housing || kind !== 'serviceDepot')) {
+		const firm = firmSupply(kind, rating);
+		const a = appraise(cost, housing ? housingLines(housing.homes, housing.people, housing.people, cityRates(client))
+			: supplyLines(kind, rating, firm, utility ? cutsAvoided(utility, tel.outlook[utility], firm) : 0));
+		effects.push(<span key="cba">{a.ratio < 0 ? <b className={s.warn}>Costs more to run than it gives back</b> : <><b className={a.ratio >= 1 ? s.ok : s.warn}>{perEuro(a.ratio)}</b> of value per €1 over 30 years</>}</span>, <span key="fund">{fundText(a)}</span>);
+	}
 
 	const bad = !ui.site.ok ? ui.site.why : tooDear ? `Costs ${money(cost - tel.economy.cash)} more than the fund holds` : '';
 	return (

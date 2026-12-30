@@ -11,6 +11,7 @@ import { gameMonth } from '../game/game';
 import { advise } from '../game/advisor';
 import { activeGoals } from '../game/goals';
 import { approvalFactors } from '../game/approval';
+import { ANNUITY, appraise, cutsAvoided, rideBreakEven, rideLines, serviceBreakEven, serviceLines, supplyLines } from '../game/costBenefit';
 import { outlook, tightest } from '../utilities/utilities';
 
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
@@ -127,6 +128,18 @@ describe('taxes and policy', () => {
 	});
 });
 
+describe('approval', () => {
+	it('gives credit for homes opened in the last year', () => {
+		const sim = rich(41);
+		sim.stepN(120);
+		const before = approvalFactors(sim).homes;
+		const r = sim.apply({ type: 'placeHousing', project: 'terraces', at: spot });
+		expect(approvalFactors(sim).homes).toBe(before); // nothing for a building site
+		sim.state.buildings[r.created![0]]!.openAt = sim.state.tick;
+		expect(approvalFactors(sim).homes).toBeGreaterThan(before);
+	});
+});
+
 describe('the term', () => {
 	const atElection = (approval: number) => {
 		const sim = makeCity(30);
@@ -156,6 +169,35 @@ describe('the term', () => {
 		const goals = activeGoals(makeCity(32));
 		expect(goals.length).toBeGreaterThan(0);
 		for (const g of goals) { expect(g.done).toBe(false); expect(g.grant).toBeGreaterThan(0); }
+	});
+});
+
+describe('cost-benefit', () => {
+	it('values are discounted against the price, and break-even points give exactly €1 per €1', () => {
+		const a = appraise(10e6, [{ label: 'x', perYear: 1e6, to: 'fund' }]);
+		expect(a.value).toBeCloseTo(1e6 * ANNUITY, 0);
+		expect(a.ratio).toBeCloseTo(1.839, 2);
+		expect(a.fundYears).toBeCloseTo(10, 5);
+		const riders = rideBreakEven('bus', 3e6, 1, 100_000);
+		expect(appraise(3e6, rideLines('bus', riders, 1, 100_000)).ratio).toBeCloseTo(1, 5);
+		expect(appraise(KIND_SPECS.park.cost, serviceLines('park', serviceBreakEven('park')!)!).ratio).toBeCloseTo(1, 5);
+	});
+
+	it('a plant is worth far more when it prevents cuts than when there is plenty', () => {
+		const months = (have: number) => Array.from({ length: 12 }, (_, day) => ({ day, need: 100, have }));
+		const worth = (have: number) => appraise(KIND_SPECS.gas.cost, supplyLines('gas', 40, 40, cutsAvoided('power', months(have), 40))).ratio;
+		expect(cutsAvoided('power', months(120), 40)).toBe(0);
+		expect(worth(120)).toBeLessThan(1);
+		expect(worth(90)).toBeGreaterThan(1);
+	});
+
+	it('records the shortage a plant prevents, whatever month it opens', () => {
+		const sim = rich(40);
+		sim.state.utilities.water.mainsMLDay *= 0.8;
+		const gap = cutsAvoided('water', outlook(sim, 'water'), KIND_SPECS.waterworks.rating);
+		const r = sim.apply({ type: 'placeBuilding', kind: 'waterworks', at: spot });
+		expect(gap).toBeGreaterThan(0);
+		expect(sim.state.telemetry.impacts.find(i => i.id === r.impactId)!.avoided).toBeCloseTo(gap, 5);
 	});
 });
 

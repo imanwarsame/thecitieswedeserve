@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Pause, Play, FastForward, ChevronsRight, Save, LogOut, Layers, Coins, Users, ThumbsUp, Zap, Droplets, TramFront, ClipboardCheck } from 'lucide-react';
 import { SPEEDS as RATES, TERM, type SpeedName } from '../../sim/config';
-import { monthLabel } from '../../sim/calendar';
+import { monthName } from '../../sim/calendar';
 import { tightest } from '../../sim/utilities/utilities';
 import { useCity, useSim, useTicker } from './CityContext';
 import { cityUi, useCityUi, type PanelId } from '../../city/store';
@@ -72,8 +72,8 @@ export function TitleBlock() {
 		const share = kind === 'power' ? sum.darkShare : sum.dryShare;
 		if (share > 0.01) return { sub: `${pct(share)} of people had cuts`, tone: 'warn' as Tone, short: true };
 		const t = tightest(tel.outlook[kind]);
-		if (t.margin < 0) return { sub: `Short in ${monthLabel(t.day, true)}`, tone: 'warn' as Tone, short: false };
-		return { sub: `${pct(t.margin)} spare in ${monthLabel(t.day, true)}`, tone: (t.margin < 0.05 ? 'caution' : 'ok') as Tone, short: false };
+		if (t.margin < 0) return { sub: `Short in ${monthName(t.day)}`, tone: 'warn' as Tone, short: false };
+		return { sub: `${pct(t.margin)} spare in ${monthName(t.day, true)}`, tone: (t.margin < 0.05 ? 'caution' : 'ok') as Tone, short: false };
 	};
 	const power = supply('power'), water = supply('water');
 	const monthsLeft = TERM.months - Math.floor(client.simTime() / 1440);
@@ -107,8 +107,8 @@ export function TitleBlock() {
 					meter={{ value: sum?.powerPeakMW ?? 0, max: sum?.powerAvailableMW ?? 1 }} sub={power.sub} subTone={power.tone} />
 				<Kpi id="water" icon={Droplets} label="Water" value={sum?.waterUseML ? `${fig(sum.waterUseML)} of ${fig(sum.waterCapacityML)} ML` : 'Measuring'} tone={water.short ? 'warn' : undefined}
 					meter={{ value: sum?.waterUseML ?? 0, max: sum?.waterCapacityML ?? 1 }} sub={water.sub} subTone={water.tone} />
-				<Kpi id="transport" icon={TramFront} label="Commute" value={sum && sum.avgCommuteMin > 0 ? `${sum.avgCommuteMin.toFixed(0)} min` : 'Measuring'}
-					sub={sum ? `${pct(sum.modalSplit.car)} of trips by car` : ''} />
+				<Kpi id="transport" icon={TramFront} label="Commute" value={last && sum && sum.avgCommuteMin > 0 ? `${sum.avgCommuteMin.toFixed(0)} min` : 'Measuring'}
+					sub={last && sum ? `${pct(sum.modalSplit.car)} of trips by car` : 'After a full day'} />
 			</div>
 			<div className={g.barTools}>
 				<button type="button" className={g.barBtn} aria-pressed={panel === 'impacts'} onClick={() => toggle('impacts')}><ClipboardCheck size={16} />Results</button>

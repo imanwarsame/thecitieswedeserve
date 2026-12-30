@@ -45,7 +45,10 @@ export function approvalFactors(sim: Simulation): Record<ApprovalFactor, number>
 
 	const homesTotal = s ? s.population + s.housingFree : 0;
 	const vacancy = s && homesTotal ? s.housingFree / homesTotal : 0.05;
-	const homes = clamp((vacancy - 0.045) * 200, -9, 5);
+	// A tight market costs support, but people notice homes being built: 2% more in a year is worth 6 points.
+	let opened = 0;
+	for (const b of st.buildings) if (b?.kind === 'residential' && b.openAt > 0 && b.openAt <= st.tick && st.tick - b.openAt < 12 * 1440) opened += b.capacity;
+	const homes = clamp((vacancy - 0.045) * 200, -9, 5) + clamp((opened / Math.max(1, homesTotal)) * 300, 0, 9);
 
 	const commute = s && s.avgCommuteMin > 0 ? s.avgCommuteMin : 22;
 	const travel = clamp((22 - commute) * 0.8, -12, 6)
