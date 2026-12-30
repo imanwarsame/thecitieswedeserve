@@ -5,10 +5,12 @@ import { powerFactor } from '../utilities/demand';
 import { counts } from '../agents/population';
 
 /**
- * What residents think of the mayor: a neutral 50 plus points for things
+ * What residents think of the mayor: a neutral start plus points for things
  * they feel in daily life. Opinion drifts towards that target over about a
  * month, so a tax rise or a blackout shows quickly but isn't instant.
  */
+/** A city that is simply looked after leans slightly towards its mayor. */
+const NEUTRAL = 52;
 const DRIFT_PER_HOUR = 1 / 26;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -49,7 +51,7 @@ export function approvalFactors(sim: Simulation): Record<ApprovalFactor, number>
 	// A tight market costs support, but people notice homes being built: 2% more in a year is worth 6 points.
 	let opened = 0;
 	for (const b of st.buildings) if (b?.kind === 'residential' && b.openAt > 0 && b.openAt <= st.tick && st.tick - b.openAt < 12 * 1440) opened += b.capacity;
-	const homes = clamp((vacancy - 0.045) * 200, -9, 5) + clamp((opened / Math.max(1, homesTotal)) * 300, 0, 9);
+	const homes = clamp((vacancy - 0.045) * 200, -6, 5) + clamp((opened / Math.max(1, homesTotal)) * 300, 0, 9);
 
 	const commute = s && s.avgCommuteMin > 0 ? s.avgCommuteMin : 22;
 	const travel = clamp((22 - commute) * 0.8, -12, 6)
@@ -83,7 +85,7 @@ export function approvalFactors(sim: Simulation): Record<ApprovalFactor, number>
 export function updateApproval(sim: Simulation): void {
 	const g = sim.state.game;
 	g.factors = approvalFactors(sim);
-	let sum = 50;
+	let sum = NEUTRAL;
 	for (const v of Object.values(g.factors)) sum += v;
 	g.target = clamp(sum, 0, 100);
 	g.approval += (g.target - g.approval) * DRIFT_PER_HOUR;
