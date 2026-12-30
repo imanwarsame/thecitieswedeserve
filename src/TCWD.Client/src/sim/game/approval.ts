@@ -1,6 +1,7 @@
 import type { ApprovalFactor } from '../state';
 import type { Simulation } from '../Simulation';
 import { TAXES } from '../config';
+import { powerFactor } from '../utilities/demand';
 import { counts } from '../agents/population';
 
 /**
@@ -65,7 +66,10 @@ export function approvalFactors(sim: Simulation): Record<ApprovalFactor, number>
 		+ Math.min(5, parks * 0.7) + (homesN ? (1 - unserviced / homesN) * 3 : 0), -28, 14);
 
 	const g = st.game;
-	const co2 = s && g.start.co2 > 0 ? (g.start.co2 - s.co2TonnesDay) / g.start.co2 : 0;
+	// The baseline was taken in April. Allow for the season, or every winter would count as a failure:
+	// a bit over half of emissions come from electricity, which peaks in January.
+	const expected = g.start.co2 * (1 + 0.55 * (powerFactor(sim.day % 12) / powerFactor(0) - 1));
+	const co2 = s && expected > 0 ? (expected - s.co2TonnesDay) / expected : 0;
 	const environment = clamp((s?.renewableShare ?? 0) * 12 + clamp(co2, -0.5, 0.5) * 12, -6, 12);
 
 	return {

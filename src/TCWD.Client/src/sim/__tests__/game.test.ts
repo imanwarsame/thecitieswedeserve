@@ -10,6 +10,7 @@ import { MINUTES_PER_DAY } from '../core/types';
 import { gameMonth } from '../game/game';
 import { advise } from '../game/advisor';
 import { activeGoals } from '../game/goals';
+import { powerFactor } from '../utilities/demand';
 import { approvalFactors } from '../game/approval';
 import { ANNUITY, appraise, cutsAvoided, rideBreakEven, rideLines, serviceBreakEven, serviceLines, supplyLines } from '../game/costBenefit';
 import { outlook, tightest } from '../utilities/utilities';
@@ -137,6 +138,20 @@ describe('approval', () => {
 		expect(approvalFactors(sim).homes).toBe(before); // nothing for a building site
 		sim.state.buildings[r.created![0]]!.openAt = sim.state.tick;
 		expect(approvalFactors(sim).homes).toBeGreaterThan(before);
+	});
+});
+
+describe('environment', () => {
+	it('does not blame the mayor for winter', () => {
+		const sim = makeCity(42);
+		sim.stepN(120);
+		const s = sim.state.telemetry.lastSummary!;
+		sim.state.game.start.co2 = 100;
+		const at = (day: number, co2: number) => { sim.state.tick = day * MINUTES_PER_DAY; s.co2TonnesDay = co2; return approvalFactors(sim).environment; };
+		const april = at(0, 100);
+		// Same city in January: the electricity half rises with the season.
+		expect(at(9, 100 * (1 + 0.55 * (powerFactor(9 % 12) / powerFactor(0) - 1)))).toBeCloseTo(april, 5);
+		expect(at(9, 150)).toBeLessThan(april);
 	});
 });
 
