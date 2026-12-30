@@ -1,174 +1,174 @@
-import { Fragment } from 'react';
 import { TRANSIT_SPECS } from '../../sim/config';
-import type { ImpactReport, ImpactTargetKind } from '../../sim/state';
+import { monthLabel } from '../../sim/calendar';
+import type { ImpactMetrics, ImpactReport, ImpactTargetKind } from '../../sim/state';
 import { useCity, useSim } from './CityContext';
-import { clock, delta, int, last24, mins, money, pct } from './format';
+import { clock, fig, int, last24, mins, money, pct } from './format';
 import { LineDiagnosis } from './LineDiagnosis';
 import { Sheet } from './Sheet';
 import s from './hud.module.css';
+import g from './game.module.css';
 
 /**
- * What each build is actually doing: live usage counted by the simulation
- * (vehicles on a new road, riders through new track, passengers at a station,
- * boardings on a line, visits to a service), as a 24-hour total, the hour in
- * progress and an hourly bar chart. The area before/after comparison is kept,
- * folded underneath.
+ * What each decision did. Every build and rate change is measured on the day
+ * it was made and again one month after it opens, and the figures it was
+ * meant to move are shown side by side.
  */
-const UNIT: Record<ImpactTargetKind, string> = {
-	road: 'vehicles',
-	track: 'riders through',
-	stop: 'passengers',
-	line: 'boardings',
-	service: 'visits',
+const USE: Partial<Record<ImpactTargetKind, string>> = {
+	road: 'vehicles used it', track: 'riders passed through', stop: 'passengers', line: 'people boarded', service: 'visits', housing: 'people live here',
 };
 
-const UNIT_ABOUT: Record<ImpactTargetKind, string> = {
-	road: 'Vehicles that drove over the new road.',
-	track: 'Passengers carried over the new track (busiest section).',
-	stop: 'People boarding or leaving here.',
-	line: 'People boarding this line.',
-	service: 'People visiting.',
+interface Row {
+	label: string;
+	get: (m: ImpactMetrics) => number;
+	show: (v: number) => string;
+	/** True if more is better, false if less is, null if neither. */
+	up: boolean | null;
+	/** Changes smaller than this are noise. */
+	noise: number;
+}
+const transit = (m: ImpactMetrics) => m.modalSplit.bus + m.modalSplit.metro;
+const minute = (v: number) => mins(v);
+const R = {
+	people: { label: 'Population', get: m => m.population, show: int, up: null, noise: 50 },
+	local: { label: 'People within 400 m', get: m => m.localPeople, show: int, up: null, noise: 40 },
+	jobs: { label: 'People in work', get: m => m.employed, show: int, up: true, noise: 100 },
+	approval: { label: 'Approval', get: m => m.approval, show: v => `${v.toFixed(1)}%`, up: true, noise: 0.2 },
+	net: { label: 'City budget a month', get: m => m.netPerMonth, show: money, up: true, noise: 50_000 },
+	co2: { label: 'CO₂ a day', get: m => m.co2TonnesDay, show: v => `${int(v)} t`, up: false, noise: 2 },
+	power: { label: 'Spare power, tightest month', get: m => m.powerMargin, show: v => pct(v, 1), up: true, noise: 0.002 },
+	water: { label: 'Spare water, tightest month', get: m => m.waterMargin, show: v => pct(v, 1), up: true, noise: 0.002 },
+	sub: { label: 'Load on local substation', get: m => m.localPower, show: v => pct(v), up: false, noise: 0.01 },
+	pump: { label: 'Load on local pumping station', get: m => m.localWater, show: v => pct(v), up: false, noise: 0.01 },
+	green: { label: 'Wind and solar share', get: m => m.renewableShare, show: v => pct(v, 1), up: true, noise: 0.002 },
+	value: { label: 'Land value nearby', get: m => m.localLandValue, show: v => fig(v), up: true, noise: 0.5 },
+	commute: { label: 'Average commute', get: m => m.avgCommuteMin, show: minute, up: false, noise: 0.1 },
+	transit: { label: 'Trips by bus and metro', get: transit, show: v => pct(v, 1), up: true, noise: 0.002 },
+	car: { label: 'Trips by car', get: m => m.modalSplit.car, show: v => pct(v, 1), up: false, noise: 0.002 },
+	jam: { label: 'Traffic on streets nearby', get: m => m.corridorVC, show: v => pct(v), up: false, noise: 0.01 },
+	reach: { label: 'Jobs within 30 min, no car', get: m => m.catchment.jobs30, show: int, up: true, noise: 50 },
+} satisfies Record<string, Row>;
+
+const ROWS: Record<ImpactTargetKind, Row[]> = {
+	housing: [R.local, R.people, R.jobs, R.net, R.sub, R.pump, R.approval],
+	power: [R.power, R.sub, R.green, R.co2, R.net, R.approval],
+	water: [R.water, R.pump, R.net, R.approval],
+	policy: [R.net, R.approval, R.car, R.transit, R.commute, R.people],
+	service: [R.value, R.approval, R.net],
+	road: [R.commute, R.jam, R.car, R.reach, R.net],
+	track: [R.commute, R.transit, R.car, R.reach, R.co2],
+	stop: [R.reach, R.transit, R.car, R.commute],
+	line: [R.transit, R.car, R.commute, R.jam, R.reach, R.co2, R.net],
 };
 
 export function ImpactPanel() {
 	const client = useSim('telemetry', 'lines');
 	const impacts = [...(client.telemetry?.impacts ?? [])].reverse();
 	return (
-		<Sheet title="Usage & impacts">
-			<p className={s.hint}>How much each thing you build is used, counted as it happens and refreshed every 10 game minutes.</p>
-			{impacts.length === 0 && <p className={s.hint}>Build a road, stop, line or service to start tracking it.</p>}
+		<Sheet title="Results">
+			<p className={g.quiet}>Everything you build or change is measured before, and again a month after it opens. City-wide figures also move with whatever else is going on.</p>
+			{impacts.length === 0 && <p className={g.lead}>Nothing yet. Build something or change a tax, and what it did shows up here.</p>}
 			{impacts.map(r => <ImpactCard key={r.id} r={r} />)}
 		</Sheet>
 	);
 }
 
 function ImpactCard({ r }: { r: ImpactReport }) {
-	const client = useSim('telemetry', 'lines', 'flows');
+	const client = useSim('telemetry', 'lines');
 	const { view } = useCity();
 	const tel = client.telemetry;
 	const now = tel?.tick ?? client.tick;
-	const ageH = Math.max(0, (now - r.createdAt) / 60);
 	const kind = r.target?.kind;
+	const building = r.target?.building !== undefined ? client.buildings.buildings[r.target.building] : undefined;
+	const waiting = now < r.opensAt;
+	const progress = waiting ? (now - r.createdAt) / Math.max(1, r.opensAt - r.createdAt) : 1;
+	const use = kind ? USE[kind] : undefined;
 	const hours = r.usage ?? [];
 	const live = r.usageNow ?? 0;
-	const total = last24(hours, live);
-	const series = [...hours.slice(-23), live];
-	// Completed hours end at the last full hour; find the busiest and name its start (HH:00).
-	let peak = -1, peakHour = 0;
-	const thisHour = Math.floor(now / 60);
-	hours.slice(-24).forEach((v, i, arr) => {
-		if (v > peak) { peak = v; peakHour = thisHour - (arr.length - i); }
-	});
+	const total = kind === 'housing' ? live : last24(hours, live);
 
-	// Context and empty-state guidance per kind.
-	const extra: [string, string][] = [];
-	let problem: string | null = null;
+	let problem = '';
 	if (kind === 'line') {
-		const lid = r.lines[0];
-		const p = client.patterns.get(lid);
-		const line = client.lines.lines[lid];
-		const lr = tel?.summary?.lineRidership[lid];
-		if (!line) problem = 'This line has been deleted.';
-		else if (p && !p.valid) problem = p.errors[0] ?? 'Line is not running.';
-		else {
-			const load = lr?.maxLoad ?? 0;
-			extra.push(['Busiest section load', load > 0 && load < 0.01 ? '< 1%' : pct(load)]);
-			extra.push(['Every', mins(p?.headwayMin ?? NaN)]);
-			extra.push(['Fares, last 24 h', money(total * TRANSIT_SPECS[line.mode].fare)]);
-		}
-	} else if (kind === 'stop' && r.target?.node !== undefined) {
-		const node = r.target.node;
-		const serving = client.lines.lines.filter(l => l && l.stops.includes(node));
-		if (!serving.length) problem = 'No line stops here yet: add it to a line with the line builder.';
-		else extra.push(['Lines', serving.map(l => l!.name).join(', ')]);
-	} else if (kind === 'track') {
+		const line = client.lines.lines[r.lines[0]];
+		const p = client.patterns.get(r.lines[0]);
+		if (!line) problem = 'This line has been closed.';
+		else if (p && !p.valid) problem = p.errors[0] ?? 'This line is not running.';
+	} else if (kind === 'stop' && r.target?.node !== undefined && !client.lines.lines.some(l => l?.stops.includes(r.target!.node!))) problem = 'No line stops here yet. Join it to others with “Bus or metro line”.';
+	else if (kind === 'track') {
 		const segs = new Set(r.target?.segs ?? []);
-		const using = [...client.patterns.values()].filter(p => p.valid && p.legs.some(l => l.segs.some(id => segs.has(id))));
-		if (!using.length) problem = 'No line runs on this track yet: add stations, a depot and a line.';
-		else extra.push(['Lines', using.map(p => client.lines.lines[p.lineId]?.name ?? '?').join(', ')]);
-	} else if (kind === 'road') {
-		const vc = client.flows?.vc;
-		let worst = 0;
-		if (vc) for (const id of r.target?.segs ?? []) worst = Math.max(worst, vc[id] ?? 0);
-		extra.push(['Busiest section', `${pct(Math.min(worst, 9.99))} of capacity`]);
-	}
+		if (![...client.patterns.values()].some(p => p.valid && p.legs.some(l => l.segs.some(id => segs.has(id))))) problem = 'No line runs here yet. Add stations, a depot and a line.';
+	} else if (r.target?.building !== undefined && !building) problem = 'Demolished.';
 
 	return (
-		<div className={`${s.field} ${s.impactCard}`}>
-			<div className={s.impactHead}>
+		<article className={g.result}>
+			<header className={g.resultHead}>
 				<strong>{r.label}</strong>
-				<span className={s.muted}>{ageH < 1 ? 'just built' : `built ${ageH < 48 ? `${Math.floor(ageH)} h` : `${Math.floor(ageH / 24)} d`} ago`}</span>
-				<button type="button" className={s.btn} style={{ marginLeft: 'auto' }} onClick={() => view.focus(r.at)}>Show</button>
-			</div>
-
-			{kind ? (
+				<span className={s.muted}>{r.cost > 0 ? `${money(r.cost)}, ` : ''}{monthLabel(Math.floor(r.createdAt / 1440), true)}</span>
+				{kind !== 'policy' && <button type="button" className={g.linkBtn} onClick={() => view.focus(r.at)}>Show</button>}
+			</header>
+			{problem && <p className={s.problem}>{problem}</p>}
+			{!problem && waiting && (
 				<>
-					<div className={s.impactBig} title={UNIT_ABOUT[kind]}>
-						<span className={s.impactNum}>{int(total)}</span>
-						<span className={s.muted}>{UNIT[kind]} {ageH < 24 ? `since built` : 'in the last 24 h'}</span>
-					</div>
-					<UsageBars values={series} />
-					<div className={s.rows}>
-						<span>This hour so far</span><span>{int(live)}</span>
-						{peak > 0 && <><span>Busiest hour</span><span>{int(peak)} at {clock(peakHour * 60).hhmm}</span></>}
-						{extra.map(([k, v]) => <Fragment key={k}><span>{k}</span><span>{v}</span></Fragment>)}
-					</div>
-					{problem && <div className={s.problem}>{problem}</div>}
-					{kind === 'line' && !problem && client.lines.lines[r.lines[0]] && <LineDiagnosis line={r.lines[0]} riders={total} />}
+					<span className={g.progress}><span style={{ width: `${Math.round(progress * 100)}%` }} /></span>
+					<p className={g.quiet}>Being built. Opens {monthLabel(Math.round(r.opensAt / 1440))}.</p>
 				</>
-			) : <p className={s.hint}>Built before usage tracking; see the area comparison below.</p>}
-
-			<details className={s.impactDetails}>
-				<summary>Area within 450 m: before vs. {r.after ? 'one day later' : `after (${Math.max(0, Math.ceil((r.readyAt - now) / 60))} h to go)`}</summary>
-				<BeforeAfter r={r} />
-			</details>
-		</div>
+			)}
+			{!problem && !waiting && use && (
+				<p className={g.use}><b>{int(total)}</b> {use}{kind !== 'housing' && (now - r.opensAt < 1440 ? ' so far' : ' in the last 24 hours')}{kind === 'line' && client.lines.lines[r.lines[0]] ? `, paying ${money(total * TRANSIT_SPECS[client.lines.lines[r.lines[0]]!.mode].fare * (tel?.economy.policy.fareFactor ?? 1))}` : ''}</p>
+			)}
+			{!problem && !waiting && kind && kind !== 'housing' && use && hours.length > 1 && <UsageBars values={[...hours.slice(-23), live]} now={now} />}
+			{!problem && !waiting && <BeforeAfter r={r} now={now} />}
+			{kind === 'line' && !problem && !waiting && <LineDiagnosis line={r.lines[0]} riders={total} />}
+		</article>
 	);
 }
 
-/** Hourly bars for the last 24 hours; the last bar is the hour in progress. */
-function UsageBars({ values }: { values: number[] }) {
+/** Hourly use over the last day; the last bar is the hour in progress. */
+function UsageBars({ values, now }: { values: number[]; now: number }) {
 	const max = Math.max(1, ...values);
-	const W = 300, H = 44, n = 24, gap = 2;
+	const W = 300, H = 36, n = 24, gap = 2;
 	const bw = (W - gap * (n - 1)) / n;
 	const pad = n - values.length;
+	const hour = Math.floor(now / 60);
 	return (
-		<svg className={s.usageBars} viewBox={`0 0 ${W} ${H + 12}`} role="img" aria-label={`Hourly usage, last ${values.length} hours`}>
+		<svg className={s.usageBars} viewBox={`0 0 ${W} ${H + 1}`} role="img" aria-label="Use by hour, last 24 hours">
 			<line x1={0} x2={W} y1={H + 0.5} y2={H + 0.5} className={s.usageAxis} />
 			{values.map((v, i) => {
 				const h = v > 0 ? Math.max(1.5, (v / max) * H) : 0;
-				const x = (pad + i) * (bw + gap);
 				const current = i === values.length - 1;
-				return <rect key={i} x={x} y={H - h} width={bw} height={h} className={current ? s.usageNow : s.usageBar}><title>{int(v)}{current ? ' (this hour so far)' : ''}</title></rect>;
+				return (
+					<g key={i}>
+						<title>{`${clock((hour - (values.length - 1 - i)) * 60).hhmm}: ${int(v)}${current ? ' so far' : ''}`}</title>
+						<rect x={(pad + i) * (bw + gap)} y={0} width={bw + gap} height={H} fill="transparent" />
+						<rect x={(pad + i) * (bw + gap)} y={H - h} width={bw} height={h} className={current ? s.usageNow : s.usageBar} />
+					</g>
+				);
 			})}
-			<text x={0} y={H + 11} className={s.usageLabel}>−24 h</text>
-			<text x={W} y={H + 11} textAnchor="end" className={s.usageLabel}>now</text>
 		</svg>
 	);
 }
 
-function BeforeAfter({ r }: { r: ImpactReport }) {
-	const a = r.after;
-	const b = r.before;
-	const rows: { label: string; before: string; after: string; d: ReturnType<typeof delta> | null }[] = [
-		{ label: 'Avg commute', before: mins(b.avgCommuteMin), after: a ? mins(a.avgCommuteMin) : '…', d: a ? delta(b.avgCommuteMin, a.avgCommuteMin, false, v => `${v.toFixed(1)}′`) : null },
-		{ label: 'Transit share', before: pct(b.modalSplit.bus + b.modalSplit.metro), after: a ? pct(a.modalSplit.bus + a.modalSplit.metro) : '…', d: a ? delta(b.modalSplit.bus + b.modalSplit.metro, a.modalSplit.bus + a.modalSplit.metro, true, v => pct(v, 1)) : null },
-		{ label: 'Car share', before: pct(b.modalSplit.car), after: a ? pct(a.modalSplit.car) : '…', d: a ? delta(b.modalSplit.car, a.modalSplit.car, false, v => pct(v, 1)) : null },
-		{ label: 'Road congestion', before: pct(b.corridorVC), after: a ? pct(a.corridorVC) : '…', d: a ? delta(b.corridorVC, a.corridorVC, false, v => pct(v)) : null },
-		{ label: 'Jobs in 30 min', before: int(b.catchment.jobs30), after: a ? int(a.catchment.jobs30) : '…', d: a ? delta(b.catchment.jobs30, a.catchment.jobs30, true, int) : null },
-	];
+function BeforeAfter({ r, now }: { r: ImpactReport; now: number }) {
+	const rows = ROWS[r.target?.kind ?? 'service'];
+	const hoursLeft = Math.max(0, Math.ceil((r.readyAt - now) / 60));
 	return (
-		<table className={s.table}>
-			<thead><tr><th /><th className={s.num}>Before</th><th className={s.num}>After</th><th className={s.num}>Δ</th></tr></thead>
+		<table className={g.compare}>
+			<thead><tr><th scope="col">{r.after ? '' : `Result in ${hoursLeft} h`}</th><th scope="col">Before</th><th scope="col">After</th><th scope="col">Change</th></tr></thead>
 			<tbody>
-				{rows.map(x => (
-					<tr key={x.label}>
-						<td>{x.label}</td>
-						<td className={s.num}>{x.before}</td>
-						<td className={s.num}>{x.after}</td>
-						<td className={`${s.num} ${x.d ? s[x.d.tone] : s.muted}`}>{x.d?.text ?? '…'}</td>
-					</tr>
-				))}
+				{rows.map(row => {
+					const b = row.get(r.before);
+					const a = r.after ? row.get(r.after) : null;
+					const d = a === null ? 0 : a - b;
+					const flat = Math.abs(d) < row.noise;
+					const tone = a === null || flat || row.up === null ? '' : (d > 0) === row.up ? s.ok : s.warn;
+					return (
+						<tr key={row.label}>
+							<th scope="row">{row.label}</th>
+							<td>{row.show(b)}</td>
+							<td>{a === null ? '…' : row.show(a)}</td>
+							<td className={tone}>{a === null ? '' : flat ? 'Same' : `${d > 0 ? '▲' : '▼'} ${row.show(Math.abs(d))}`}</td>
+						</tr>
+					);
+				})}
 			</tbody>
 		</table>
 	);

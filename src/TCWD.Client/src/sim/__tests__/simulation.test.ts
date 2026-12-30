@@ -99,7 +99,7 @@ describe('infrastructure changes movement', () => {
 describe('transit lines', () => {
 	it('validates metro lines: depot required, connected track required', () => {
 		const sim = makeCity(9);
-		sim.state.economy.cash = 20_000_000;
+		sim.state.economy.cash = 2_000_000_000;
 		// Tunnel metro under the river from west to east bank
 		const track = sim.apply({ type: 'buildPath', req: { kind: 'rail', points: [{ x: -650, z: 100 }, { x: 650, z: 100 }], roadClass: 'local', lanes: 1, oneWay: false, grade: 'tunnel' } });
 		expect(track.error).toBeUndefined();
@@ -141,7 +141,7 @@ describe('transit lines', () => {
 
 	it('counts real boardings within hours of opening, and the line report tracks usage hourly', () => {
 		const sim = makeCity(21);
-		sim.state.economy.cash = 20_000_000;
+		sim.state.economy.cash = 2_000_000_000;
 		sim.apply({ type: 'buildPath', req: { kind: 'rail', points: [{ x: -650, z: 100 }, { x: 650, z: 100 }], roadClass: 'local', lanes: 1, oneWay: false, grade: 'tunnel' } });
 		const stops = [-550, -300, 300, 550].map(x => stopAt(sim, 'metro', x, 100));
 		sim.apply({ type: 'placeDepot', at: { x: -650, z: 100 } });
@@ -163,7 +163,7 @@ describe('transit lines', () => {
 
 	it('a metro under the river wins riders for cross-river commutes (multi-modal walk→metro→walk)', () => {
 		const sim = makeCity(21);
-		sim.state.economy.cash = 20_000_000;
+		sim.state.economy.cash = 2_000_000_000;
 		sim.apply({ type: 'buildPath', req: { kind: 'rail', points: [{ x: -650, z: 100 }, { x: 650, z: 100 }], roadClass: 'local', lanes: 1, oneWay: false, grade: 'tunnel' } });
 		const stops = [-550, -300, 300, 550].map(x => stopAt(sim, 'metro', x, 100));
 		expect(sim.apply({ type: 'placeDepot', at: { x: -650, z: 100 } }).ok).toBe(true);
@@ -232,10 +232,10 @@ describe('budget accounting', () => {
 		expect(sim.state.economy.cash).toBeCloseTo(afterBuild + closed + today, 4);
 		// Taxes arrive through the day, not only at midnight.
 		const t = sim.state.economy.today;
-		expect((t['tax:residentialLow'] ?? 0) + (t['tax:residentialHigh'] ?? 0)).toBeGreaterThan(0);
+		expect(t['tax:income'] ?? 0).toBeGreaterThan(0);
 		const last = hist[hist.length - 1];
 		expect(last.lines['upkeep:bridges']).toBeLessThan(0);
-		expect((last.lines['tax:residentialLow'] ?? 0) + (last.lines['tax:residentialHigh'] ?? 0)).toBeGreaterThan(0);
+		expect(last.lines['tax:income'] ?? 0).toBeGreaterThan(0);
 	});
 
 	it('taxes reach the treasury every hour, and day one already collects business tax and projects a net', () => {
@@ -250,8 +250,8 @@ describe('budget accounting', () => {
 			expect(e.cash - prevCash).toBeCloseTo(operating() - prevOp, 6); // and moved cash immediately
 			prevTax = taxes(); prevCash = e.cash; prevOp = operating();
 		}
-		expect((e.today['tax:office'] ?? 0) + (e.today['tax:commercial'] ?? 0)).toBeGreaterThan(0);
-		expect(sim.state.telemetry.lastSummary!.netPerDay).not.toBe(0);
+		expect(e.today['tax:business'] ?? 0).toBeGreaterThan(0);
+		expect(sim.state.telemetry.lastSummary!.netPerMonth).not.toBe(0);
 	});
 
 	it('refuses construction it cannot afford', () => {
@@ -266,12 +266,12 @@ describe('budget accounting', () => {
 	it('loans add cash now and are repaid daily with interest', () => {
 		const sim = makeCity(2);
 		const c0 = sim.state.economy.cash;
-		expect(sim.apply({ type: 'takeLoan', amount: 250_000 }).ok).toBe(true);
-		expect(sim.state.economy.cash).toBe(c0 + 250_000);
+		expect(sim.apply({ type: 'takeLoan', amount: 50_000_000 }).ok).toBe(true);
+		expect(sim.state.economy.cash).toBe(c0 + 50_000_000);
 		sim.stepN(MINUTES_PER_DAY * 2);
 		const last = sim.state.economy.history[sim.state.economy.history.length - 1];
 		expect(last.lines['loan:interest']).toBeLessThan(0);
-		expect(sim.state.economy.loans[0].remaining).toBeLessThan(250_000);
+		expect(sim.state.economy.loans[0].remaining).toBeLessThan(50_000_000);
 	});
 });
 

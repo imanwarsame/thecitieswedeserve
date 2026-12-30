@@ -13,26 +13,26 @@ interface EnvironmentPreset {
 
 const presets: Record<string, EnvironmentPreset> = {
 	day: {
-		backgroundColor: Palette.background,  // neutral off-white
-		fogColor: Palette.fog,                // neutral haze
+		backgroundColor: 0xd3dee6,           // pale northern sky
+		fogColor: 0xd3dee6,
 		fogInnerRadius: 1200,
 		fogOuterRadius: 2200,
 	},
 	sunset: {
-		backgroundColor: 0xc8c8c8,           // cool gray
-		fogColor: 0xc8c8c8,
+		backgroundColor: 0xdcb79c,           // low sun
+		fogColor: 0xdcb79c,
 		fogInnerRadius: 2600,
 		fogOuterRadius: 5200,
 	},
 	dusk: {
-		backgroundColor: 0x585868,           // cool dark gray
-		fogColor: 0x585868,
+		backgroundColor: 0x5b6484,           // blue hour
+		fogColor: 0x5b6484,
 		fogInnerRadius: 2600,
 		fogOuterRadius: 5200,
 	},
 	night: {
-		backgroundColor: 0x282830,           // deep charcoal
-		fogColor: 0x282830,
+		backgroundColor: 0x1d2435,           // night sky
+		fogColor: 0x1d2435,
 		fogInnerRadius: 2400,
 		fogOuterRadius: 4800,
 	},

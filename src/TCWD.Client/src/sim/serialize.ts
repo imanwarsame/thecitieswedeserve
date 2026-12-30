@@ -1,5 +1,9 @@
 import type { SimState } from './state';
 import { SAVE_VERSION } from './state';
+import { createEconomy } from './economy/economy';
+import { createTelemetry } from './telemetry/telemetry';
+import { emptyUtilities } from './utilities/utilities';
+import { createGame } from './game/game';
 
 /**
  * Save format. The state is already plain data, so a save is the state
@@ -17,13 +21,41 @@ export function deserialize(raw: unknown): SimState {
 	if (typeof s.version !== 'number') throw new Error('Save has no version.');
 	if (s.version > SAVE_VERSION) throw new Error(`Save version ${s.version} is newer than this build (${SAVE_VERSION}).`);
 	if (s.version < 2) throw new Error('This city was founded on the old Nørrebro map, which has been replaced by the real Copenhagen map. Found a new city to play on it.');
-	let state = s as SimState;
-	// Future migrations: while (state.version < SAVE_VERSION) state = MIGRATIONS[state.version](state);
+	const state = s as SimState;
 	for (const key of ['network', 'buildings', 'persons', 'economy', 'telemetry', 'world', 'flows'] as const) {
 		if (!(key in state)) throw new Error(`Save is missing "${key}".`);
 	}
-	state = state as SimState;
+	if (state.version === 2) fromV2(state);
 	return state;
+}
+
+/**
+ * Version 2 had no utilities, approval or term, and its money was an abstract
+ * currency per day. Streets, lines, zones, buildings and people carry over;
+ * the books and measurements start again in euros and months. `restore` founds
+ * the new networks once the simulation is running.
+ */
+function fromV2(state: SimState): void {
+	for (const b of state.buildings) {
+		if (!b) continue;
+		Object.assign(b, { parcels: b.parcel >= 0 ? [b.parcel] : [], openAt: 0, rating: 0, darkToday: 0, darkHours: 0, dryToday: 0, dryHours: 0, homes: 0, floors: 0 });
+		if (b.kind === 'gas') b.rating = 40;
+		if (b.kind === 'wind') b.rating = 8;
+		if (b.kind === 'solar') b.rating = 2;
+	}
+	state.telemetry = { ...createTelemetry(), accessSamples: state.telemetry.accessSamples };
+	const funding = state.economy.funding;
+	state.economy = { ...createEconomy(), funding };
+	state.utilities = emptyUtilities();
+	state.game = createGame();
+	// The calendar and the term start afresh; the time of day carries on.
+	const shift = Math.floor(state.tick / 1440) * 1440;
+	state.tick -= shift;
+	for (const p of state.persons) if (p && p.nextEventAt < 1e11) { p.nextEventAt -= shift; for (const i of p.plan) if (i.departAt > 0) i.departAt -= shift; }
+	for (const t of state.trips) if (t) { t.depart -= shift; t.arrive -= shift; for (const l of t.legs) { l.t0 -= shift; l.t1 -= shift; } }
+	for (const f of state.freightQueue) f.at -= shift;
+	state.telemetry.current.hour = Math.floor(state.tick / 60);
+	state.version = SAVE_VERSION;
 }
 
 /** Stable JSON for hashing / tests (drops nothing; key order is construction order). */

@@ -2,7 +2,9 @@ import type { FlowState, NetworkState } from '../state';
 import type { NetworkIndex } from '../network/Network';
 import type { LinePattern } from '../transit/lines';
 import { BEHAVIOUR, ROAD_SPECS, TRANSIT_SPECS } from '../config';
-import { MinHeap } from '../core/MinHeap';
+import { NodeHeap } from '../core/NodeHeap';
+
+const heap = new NodeHeap(); // one search at a time
 
 /**
  * Walk + transit graph for generalised-cost routing.
@@ -29,7 +31,6 @@ export class TransitGraph {
 	readonly kind: Uint8Array;
 	readonly gen: Float64Array;
 	readonly real: Float64Array;
-	readonly fare: Float64Array;
 	readonly line: Int32Array; // board/ride/alight: line id; walk: segment id or -1
 	readonly idx: Int32Array; // pattern index for board/ride/alight
 	/** virtual node id for (line, idx) */
@@ -41,9 +42,10 @@ export class TransitGraph {
 		index: NetworkIndex,
 		patterns: ReadonlyMap<number, LinePattern>,
 		flows: FlowState,
+		fareFactor = 1,
 	) {
 		this.baseCount = net.nodes.length;
-		type E = { from: number; to: number; kind: number; gen: number; real: number; fare: number; line: number; idx: number };
+		type E = { from: number; to: number; kind: number; gen: number; real: number; line: number; idx: number };
 		const edges: E[] = [];
 		const ww = BEHAVIOUR.walkWeight;
 		const speed = BEHAVIOUR.walkSpeedMPerMin;
@@ -52,8 +54,8 @@ export class TransitGraph {
 		for (const s of net.segments) {
 			if (!s || s.kind !== 'road' || !ROAD_SPECS[s.roadClass].walkable) continue;
 			const real = s.length / speed;
-			edges.push({ from: s.a, to: s.b, kind: EK_WALK, gen: real * ww, real, fare: 0, line: s.id, idx: -1 });
-			edges.push({ from: s.b, to: s.a, kind: EK_WALK, gen: real * ww, real, fare: 0, line: s.id, idx: -1 });
+			edges.push({ from: s.a, to: s.b, kind: EK_WALK, gen: real * ww, real, line: s.id, idx: -1 });
+			edges.push({ from: s.b, to: s.a, kind: EK_WALK, gen: real * ww, real, line: s.id, idx: -1 });
 		}
 		// Station access links (metro stations sit on rail nodes)
 		for (const n of net.nodes) {
@@ -64,8 +66,8 @@ export class TransitGraph {
 				.slice(0, 4);
 			for (const { o, d } of near) {
 				const real = (d * 1.25 + Math.abs(n.y - o.y) * 3) / speed + 0.5; // stairs/escalators
-				edges.push({ from: n.id, to: o.id, kind: EK_WALK, gen: real * ww, real, fare: 0, line: -1, idx: -1 });
-				edges.push({ from: o.id, to: n.id, kind: EK_WALK, gen: real * ww, real, fare: 0, line: -1, idx: -1 });
+				edges.push({ from: n.id, to: o.id, kind: EK_WALK, gen: real * ww, real, line: -1, idx: -1 });
+				edges.push({ from: o.id, to: n.id, kind: EK_WALK, gen: real * ww, real, line: -1, idx: -1 });
 			}
 		}
 
@@ -75,7 +77,6 @@ export class TransitGraph {
 		for (const lid of lineIds) {
 			const p = patterns.get(lid)!;
 			if (!p.valid || !isFinite(p.headwayMin)) continue;
-			const spec = TRANSIT_SPECS[p.mode];
 			const m = p.stops.length;
 			const firstV = vid;
 			for (let k = 0; k < m; k++) {
@@ -83,21 +84,13 @@ export class TransitGraph {
 				this.virtualInfo.push({ line: lid, idx: k, stop: p.stops[k] });
 				vid++;
 			}
-			const baseWait = Math.min(20, p.headwayMin / 2);
 			for (let k = 0; k < m; k++) {
 				const v = firstV + k;
 				const stop = p.stops[k];
-				const lfOut = p.capacityPerHour > 0 ? (flows.ride[`${lid}:${k}`] ?? 0) / p.capacityPerHour : 0;
-				const denied = lfOut > 1 ? Math.min(30, p.headwayMin * (lfOut - 1) * 1.5) : 0;
-				const stopLoad = (flows.stopUse[stop] ?? 0) / spec.stopCapacityPerHour;
-				const platformDelay = stopLoad > 1 ? Math.min(10, (stopLoad - 1) * 6) : 0;
-				const wait = baseWait + denied + platformDelay;
-				const fareCost = (spec.fare * BEHAVIOUR.farePerception) / BEHAVIOUR.valueOfTimePerMin;
-				edges.push({ from: stop, to: v, kind: EK_BOARD, gen: wait * BEHAVIOUR.waitWeight + BEHAVIOUR.boardingPenaltyMin + fareCost, real: wait, fare: spec.fare, line: lid, idx: k });
-				edges.push({ from: v, to: stop, kind: EK_ALIGHT, gen: 0, real: 0, fare: 0, line: lid, idx: k });
-				const ride = p.legs[k].rideMin;
-				const crowd = 1 + Math.max(0, lfOut - 0.7) * 1.2;
-				edges.push({ from: v, to: firstV + ((k + 1) % m), kind: EK_RIDE, gen: ride * crowd, real: ride, fare: 0, line: lid, idx: k });
+				// Board and ride costs depend on crowding: filled in by refresh().
+				edges.push({ from: stop, to: v, kind: EK_BOARD, gen: 0, real: 0, line: lid, idx: k });
+				edges.push({ from: v, to: stop, kind: EK_ALIGHT, gen: 0, real: 0, line: lid, idx: k });
+				edges.push({ from: v, to: firstV + ((k + 1) % m), kind: EK_RIDE, gen: 0, real: 0, line: lid, idx: k });
 			}
 		}
 		this.nodeCount = vid;
@@ -110,49 +103,80 @@ export class TransitGraph {
 		this.kind = new Uint8Array(n);
 		this.gen = new Float64Array(n);
 		this.real = new Float64Array(n);
-		this.fare = new Float64Array(n);
 		this.line = new Int32Array(n);
 		this.idx = new Int32Array(n);
 		for (const e of edges) this.offsets[e.from + 1]++;
 		for (let i = 0; i < this.nodeCount; i++) this.offsets[i + 1] += this.offsets[i];
 		edges.forEach((e, i) => {
 			this.to[i] = e.to; this.src[i] = e.from; this.kind[i] = e.kind;
-			this.gen[i] = e.gen; this.real[i] = e.real; this.fare[i] = e.fare;
+			this.gen[i] = e.gen; this.real[i] = e.real;
 			this.line[i] = e.line; this.idx[i] = e.idx;
 		});
+		this.refresh(patterns, flows, fareFactor);
 	}
 
-	/** One-to-all on generalised cost; also tracks real minutes, fares and boardings. */
-	tree(origin: number, maxGen = BEHAVIOUR.maxTripGenMin * 1.6, walkOnly = false): TransitTree {
+	/** Update waiting and crowding costs from the latest flows and fare policy; the graph's shape is untouched. */
+	refresh(patterns: ReadonlyMap<number, LinePattern>, flows: FlowState, fareFactor: number): void {
+		for (let e = 0; e < this.to.length; e++) {
+			const kind = this.kind[e];
+			if (kind !== EK_BOARD && kind !== EK_RIDE) continue;
+			const lid = this.line[e], k = this.idx[e];
+			const p = patterns.get(lid)!;
+			const spec = TRANSIT_SPECS[p.mode];
+			const load = p.capacityPerHour > 0 ? (flows.ride[`${lid}:${k}`] ?? 0) / p.capacityPerHour : 0;
+			if (kind === EK_RIDE) {
+				const ride = p.legs[k].rideMin;
+				this.real[e] = ride;
+				this.gen[e] = ride * (1 + Math.max(0, load - 0.7) * 1.2);
+				continue;
+			}
+			const denied = load > 1 ? Math.min(30, p.headwayMin * (load - 1) * 1.5) : 0;
+			const stopLoad = (flows.stopUse[p.stops[k]] ?? 0) / spec.stopCapacityPerHour;
+			const platformDelay = stopLoad > 1 ? Math.min(10, (stopLoad - 1) * 6) : 0;
+			const wait = Math.min(20, p.headwayMin / 2) + denied + platformDelay;
+			const fareCost = (spec.fare * fareFactor * BEHAVIOUR.farePerception) / BEHAVIOUR.valueOfTimePerMin;
+			this.real[e] = wait;
+			this.gen[e] = wait * BEHAVIOUR.waitWeight + BEHAVIOUR.boardingPenaltyMin + fareCost;
+		}
+	}
+
+	/** One-to-all on generalised cost; also tracks real minutes and boardings. `reuse` recycles an old tree's arrays; `target` stops once that node is settled. */
+	tree(origin: number, maxGen = BEHAVIOUR.maxTripGenMin * 1.6, walkOnly = false, reuse?: TransitTree, target = -1): TransitTree {
 		const N = this.nodeCount;
-		const gen = new Float64Array(N).fill(Infinity);
-		const real = new Float64Array(N).fill(Infinity);
-		const fare = new Float64Array(N);
-		const boards = new Uint8Array(N);
-		const prevEdge = new Int32Array(N).fill(-1);
-		const heap = new MinHeap<number>();
+		const out = reuse && reuse.gen.length === N ? reuse : {
+			origin, gen: new Float64Array(N), real: new Float64Array(N), boards: new Uint8Array(N), prevEdge: new Int32Array(N),
+		};
+		out.origin = origin;
+		const { gen, real, boards, prevEdge } = out;
+		const { offsets, to, kind, gen: eGen, real: eReal } = this;
+		gen.fill(Infinity);
+		real.fill(Infinity);
+		boards.fill(0);
+		prevEdge.fill(-1);
+		heap.clear();
 		gen[origin] = 0;
 		real[origin] = 0;
 		heap.push(0, origin);
 		while (heap.size) {
-			const { priority: d, value: u } = heap.pop()!;
+			const u = heap.pop();
+			const d = heap.priority;
 			if (d > gen[u]) continue;
-			if (d > maxGen) break;
-			for (let e = this.offsets[u]; e < this.offsets[u + 1]; e++) {
-				if (walkOnly && this.kind[e] !== EK_WALK) continue;
-				const v = this.to[e];
-				const nd = d + this.gen[e];
+			if (d > maxGen || u === target) break;
+			for (let e = offsets[u], end = offsets[u + 1]; e < end; e++) {
+				const k = kind[e];
+				if (walkOnly && k !== EK_WALK) continue;
+				const v = to[e];
+				const nd = d + eGen[e];
 				if (nd < gen[v]) {
 					gen[v] = nd;
-					real[v] = real[u] + this.real[e];
-					fare[v] = fare[u] + this.fare[e];
-					boards[v] = Math.min(255, boards[u] + (this.kind[e] === EK_BOARD ? 1 : 0));
+					real[v] = real[u] + eReal[e];
+					boards[v] = boards[u] + (k === EK_BOARD ? 1 : 0);
 					prevEdge[v] = e;
 					heap.push(nd, v);
 				}
 			}
 		}
-		return { origin, gen, real, fare, boards, prevEdge };
+		return out;
 	}
 
 	treeEdges(tree: TransitTree, target: number): number[] | null {
@@ -175,7 +199,6 @@ export interface TransitTree {
 	origin: number;
 	gen: Float64Array;
 	real: Float64Array;
-	fare: Float64Array;
 	boards: Uint8Array;
 	prevEdge: Int32Array;
 }

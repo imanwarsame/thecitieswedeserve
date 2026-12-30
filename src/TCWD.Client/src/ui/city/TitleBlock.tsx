@@ -1,20 +1,21 @@
 import { useEffect, useState } from 'react';
-import { Pause, Play, FastForward, ChevronsRight, Save, LogOut, Layers } from 'lucide-react';
-import type { SpeedName } from '../../sim/config';
-import { MODES } from '../../sim/core/types';
+import { Pause, Play, FastForward, ChevronsRight, Save, LogOut, Layers, Coins, Users, ThumbsUp, Zap, Droplets, TramFront, ClipboardCheck } from 'lucide-react';
+import { SPEEDS as RATES, TERM, type SpeedName } from '../../sim/config';
+import { monthLabel } from '../../sim/calendar';
+import { tightest } from '../../sim/utilities/utilities';
 import { useCity, useSim, useTicker } from './CityContext';
-import { cityUi, useCityUi } from '../../city/store';
-import { clock, int, money, MODE_COLOR, MODE_LABEL, pct } from './format';
+import { cityUi, useCityUi, type PanelId } from '../../city/store';
+import { clock, fig, int, money, pct, signed } from './format';
+import { Meter } from './charts';
 import s from './hud.module.css';
+import g from './game.module.css';
 
 const SPEEDS: { v: SpeedName; label: string; icon: typeof Play; key: string }[] = [
 	{ v: 'paused', label: 'Pause', icon: Pause, key: 'Space' },
-	{ v: 'normal', label: 'Normal', icon: Play, key: '1' },
-	{ v: 'fast', label: 'Fast', icon: FastForward, key: '2' },
-	{ v: 'ultra', label: 'Ultra', icon: ChevronsRight, key: '3' },
+	{ v: 'normal', label: 'Normal: a month a minute', icon: Play, key: '1' },
+	{ v: 'fast', label: 'Fast: a month in 20 seconds', icon: FastForward, key: '2' },
+	{ v: 'ultra', label: 'Fastest: a month in 8 seconds', icon: ChevronsRight, key: '3' },
 ];
-
-const REQUESTED: Record<SpeedName, number> = { paused: 0, normal: 6, fast: 18, ultra: 60 };
 
 /**
  * True only after the achieved rate has stayed under 70 % of the requested
@@ -22,7 +23,7 @@ const REQUESTED: Record<SpeedName, number> = { paused: 0, normal: 6, fast: 18, u
  */
 function useLagging(speed: SpeedName, rate: number): boolean {
 	const [on, setOn] = useState(false);
-	const slow = speed !== 'paused' && rate > 0 && rate < 0.7 * REQUESTED[speed];
+	const slow = speed !== 'paused' && rate > 0 && rate < 0.7 * RATES[speed];
 	// The effect only re-runs when `slow` flips, so each state must hold for 3 s before it shows.
 	useEffect(() => {
 		const t = setTimeout(() => setOn(slow), 3000);
@@ -31,93 +32,90 @@ function useLagging(speed: SpeedName, rate: number): boolean {
 	return on && speed !== 'paused';
 }
 
-/** Drawing title block: project, sheet (day), time, scale; then city figures. */
+type Tone = 'ok' | 'warn' | 'caution' | undefined;
+
+/** One city figure: what it is, how much, and where it is heading. Opens its panel. */
+function Kpi({ id, icon: Icon, label, value, tone, sub, subTone, meter }: {
+	id: PanelId; icon: typeof Play; label: string; value: string; tone?: Tone; sub: string; subTone?: Tone; meter?: { value: number; max: number };
+}) {
+	const open = useCityUi(x => x.panel === id);
+	return (
+		<button type="button" className={g.kpi} aria-pressed={open} onClick={() => cityUi.set({ panel: open ? 'none' : id, inspection: null })}>
+			<Icon size={18} strokeWidth={1.7} aria-hidden />
+			<span className={g.kpiText}>
+				<span className={g.kpiLabel}>{label}</span>
+				<span className={`${g.kpiValue} ${tone ? s[tone] : ''}`}>{value}</span>
+				{meter && <Meter {...meter} />}
+				<span className={`${g.kpiSub} ${subTone ? s[subTone] : ''}`}>{sub}</span>
+			</span>
+		</button>
+	);
+}
+
+/** The bar across the top: date and speed, then the figures the game is about. */
 export function TitleBlock() {
 	const { close } = useCity();
 	const client = useSim('frame', 'telemetry');
 	useTicker(250);
 	const panel = useCityUi(x => x.panel);
-	const t = client.simTime();
-	const { day, hhmm } = clock(t);
-	const sum = client.telemetry?.summary;
-	const eco = client.telemetry?.economy;
-	const cash = eco?.cash ?? 0;
-	const net = sum?.netPerDay ?? 0;
+	const { month, hhmm } = clock(client.simTime());
+	const tel = client.telemetry;
+	const sum = tel?.summary;
+	const cash = tel?.economy.cash ?? 0;
+	const net = sum?.netPerMonth ?? 0;
 	const lagging = useLagging(client.speed, client.rate);
-	const togglePanel = (p: typeof panel) => cityUi.set({ panel: panel === p ? 'none' : p });
+	const last = tel?.daily[tel.daily.length - 1]?.summary;
+	const game = tel?.game;
+
+	const supply = (kind: 'power' | 'water') => {
+		if (!tel || !sum) return { sub: '', tone: undefined as Tone, short: false };
+		const share = kind === 'power' ? sum.darkShare : sum.dryShare;
+		if (share > 0.01) return { sub: `${pct(share)} of people had cuts`, tone: 'warn' as Tone, short: true };
+		const t = tightest(tel.outlook[kind]);
+		if (t.margin < 0) return { sub: `Short in ${monthLabel(t.day, true)}`, tone: 'warn' as Tone, short: false };
+		return { sub: `${pct(t.margin)} spare in ${monthLabel(t.day, true)}`, tone: (t.margin < 0.05 ? 'caution' : 'ok') as Tone, short: false };
+	};
+	const power = supply('power'), water = supply('water');
+	const monthsLeft = TERM.months - Math.floor(client.simTime() / 1440);
+	const toggle = (p: PanelId) => cityUi.set({ panel: panel === p ? 'none' : p, inspection: null });
 
 	return (
-		<div className={`${s.sheet} ${s.ticked} ${s.titleBlock}`}>
-			<div className={s.cell}>
-				<span className={s.label}>Project</span>
-				<span className={s.project} title={client.name}>{client.name}</span>
+		<header className={`${s.sheet} ${g.topBar}`}>
+			<div className={g.when} data-testid="project">
+				<span className={g.cityName} title={client.name}>{client.name}</span>
+				<span className={g.date}>{month} <span className={g.time}>{hhmm}</span></span>
 			</div>
-			<div className={`${s.cell} ${s.wDay}`}>
-				<span className={s.label}>Sheet · Day</span>
-				<span className={s.figure}>{String(day).padStart(3, '0')}</span>
+			<div className={g.speeds} role="group" aria-label="Speed">
+				{SPEEDS.map(sp => {
+					const Icon = sp.icon;
+					return (
+						<button key={sp.v} type="button" className={g.speed} title={`${sp.label} (${sp.key})`} aria-label={sp.label} aria-pressed={client.speed === sp.v} onClick={() => client.setSpeed(sp.v)}>
+							<Icon size={16} />
+						</button>
+					);
+				})}
+				<span className={s.lagDot} data-on={lagging} title={lagging ? 'Running slower than asked: this computer is at its limit at this speed.' : undefined} />
 			</div>
-			<div className={`${s.cell} ${s.wTime}`}>
-				<span className={s.label}>Time</span>
-				<span className={s.clock}>{hhmm}</span>
+			<div className={g.kpis}>
+				<Kpi id="budget" icon={Coins} label="City fund" value={money(cash)} tone={cash < 0 ? 'warn' : undefined} sub={`${signed(net)} a month`} subTone={net < 0 ? 'warn' : 'ok'} />
+				<Kpi id="people" icon={Users} label="People" value={int(sum?.population ?? 0)}
+					sub={last && sum ? `${signed(sum.population - last.population, int)} this month` : `${int(sum?.housingFree ?? 0)} free places`}
+					subTone={last && sum && sum.population < last.population ? 'warn' : undefined} />
+				<Kpi id="people" icon={ThumbsUp} label="Approval" value={`${Math.round(game?.approval ?? 0)}%`} tone={game && game.approval < 40 ? 'warn' : game && game.approval < TERM.winApproval ? 'caution' : undefined}
+					sub={game?.mode === 'term' ? (monthsLeft > 0 ? `Vote in ${monthsLeft} months` : 'Election day') : 'No election'} />
+				<Kpi id="power" icon={Zap} label="Electricity" value={sum?.powerAvailableMW ? `${fig(sum.powerPeakMW)} of ${fig(sum.powerAvailableMW)} MW` : 'Measuring'} tone={power.short ? 'warn' : undefined}
+					meter={{ value: sum?.powerPeakMW ?? 0, max: sum?.powerAvailableMW ?? 1 }} sub={power.sub} subTone={power.tone} />
+				<Kpi id="water" icon={Droplets} label="Water" value={sum?.waterUseML ? `${fig(sum.waterUseML)} of ${fig(sum.waterCapacityML)} ML` : 'Measuring'} tone={water.short ? 'warn' : undefined}
+					meter={{ value: sum?.waterUseML ?? 0, max: sum?.waterCapacityML ?? 1 }} sub={water.sub} subTone={water.tone} />
+				<Kpi id="transport" icon={TramFront} label="Commute" value={sum && sum.avgCommuteMin > 0 ? `${sum.avgCommuteMin.toFixed(0)} min` : 'Measuring'}
+					sub={sum ? `${pct(sum.modalSplit.car)} of trips by car` : ''} />
 			</div>
-			<div className={`${s.cell} ${s.wRate}`}>
-				<span className={s.label}>
-					Rate
-					<span className={s.lagDot} data-on={lagging} title={lagging ? `Simulation is running slower than requested (${client.rate.toFixed(0)} of ${REQUESTED[client.speed]} min/s): this machine is CPU bound at this speed.` : undefined} />
-				</span>
-				<div className={s.speedRow}>
-					{SPEEDS.map(sp => {
-						const Icon = sp.icon;
-						return (
-							<button
-								key={sp.v}
-								type="button"
-								className={`${s.btn} ${client.speed === sp.v ? s.btnActive : ''}`}
-								title={`${sp.label} (${sp.key})`}
-								aria-label={sp.label}
-								aria-pressed={client.speed === sp.v}
-								onClick={() => client.setSpeed(sp.v)}
-							>
-								<Icon size={14} />
-							</button>
-						);
-					})}
-				</div>
+			<div className={g.barTools}>
+				<button type="button" className={g.barBtn} aria-pressed={panel === 'impacts'} onClick={() => toggle('impacts')}><ClipboardCheck size={16} />Results</button>
+				<button type="button" className={g.barBtn} aria-pressed={panel === 'layers'} onClick={() => toggle('layers')}><Layers size={16} />Map</button>
+				<button type="button" className={g.barBtn} title="Save now" aria-label="Save now" onClick={() => { void client.saveNow().then(() => cityUi.toast('Saved to this browser.', 'ok')); }}><Save size={16} /></button>
+				<button type="button" className={g.barBtn} title="Save and close" aria-label="Save and close" onClick={close}><LogOut size={16} /></button>
 			</div>
-			<div className={`${s.cell} ${s.wPop}`}>
-				<span className={s.label}>Population</span>
-				<span className={s.figure}>{int(sum?.population ?? 0)}</span>
-			</div>
-			<div className={`${s.cell} ${s.wJobs}`}>
-				<span className={s.label}>Jobs filled</span>
-				<span className={s.figure}>{sum ? `${int(sum.employed)} / ${int(sum.jobs)}` : '—'}</span>
-			</div>
-			<button type="button" className={`${s.cell} ${s.wCash} ${s.btn} ${panel === 'budget' ? s.btnActive : ''}`} style={{ alignItems: 'flex-start', borderRadius: 0 }} onClick={() => togglePanel('budget')}>
-				<span className={s.label}>Treasury · net/day</span>
-				<span className={s.figure}>
-					<span className={cash < 0 ? s.warn : ''}>{money(cash)}</span>
-					<span className={net < 0 ? s.warn : s.ok}> {net >= 0 ? '+' : ''}{money(net)}</span>
-				</span>
-			</button>
-			<button type="button" className={`${s.cell} ${s.grow} ${s.btn} ${panel === 'transport' ? s.btnActive : ''}`} style={{ alignItems: 'stretch', borderRadius: 0, minWidth: 180 }} onClick={() => togglePanel('transport')}>
-				<span className={s.label}>Modal split · 24 h · avg commute {sum ? `${sum.avgCommuteMin.toFixed(0)} min` : '—'}</span>
-				<div className={s.stack} aria-label="Modal split">
-					{MODES.map(m => (
-						<span key={m} style={{ width: pct(sum?.modalSplit[m] ?? 0, 1), background: MODE_COLOR[m] }} title={`${MODE_LABEL[m]} ${pct(sum?.modalSplit[m] ?? 0)}`} />
-					))}
-				</div>
-			</button>
-			<div className={s.cell} style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-				<button type="button" className={`${s.btn} ${panel === 'layers' ? s.btnActive : ''}`} onClick={() => togglePanel('layers')}><Layers size={14} />Layers</button>
-				<button type="button" className={`${s.btn} ${panel === 'impacts' ? s.btnActive : ''}`} onClick={() => togglePanel('impacts')}>Impacts</button>
-				<button type="button" className={`${s.btn} ${panel === 'lines' ? s.btnActive : ''}`} onClick={() => togglePanel('lines')}>Lines</button>
-				<button type="button" className={s.btn} title="Save now" aria-label="Save now" onClick={() => { void client.saveNow().then(() => cityUi.toast('Saved to this browser.', 'ok')); }}>
-					<Save size={14} />
-				</button>
-				<button type="button" className={s.btn} title="Save and close" aria-label="Save and close" onClick={close}>
-					<LogOut size={14} />
-				</button>
-			</div>
-		</div>
+		</header>
 	);
 }

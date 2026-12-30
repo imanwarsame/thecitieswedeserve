@@ -2,6 +2,8 @@ import type { SimState } from './state';
 import type { Command } from './commands';
 import { Simulation } from './Simulation';
 import { deserialize } from './serialize';
+import { foundGame } from './create';
+import { computeSummary } from './telemetry/telemetry';
 
 /**
  * Rebuild a simulation from a saved snapshot plus the change log written
@@ -10,6 +12,10 @@ import { deserialize } from './serialize';
  */
 export function restore(snapshot: SimState, changes: { seq: number; cmd: Command }[]): { sim: Simulation; applied: number; failed: number } {
 	const sim = new Simulation(deserialize(snapshot));
+	if (!Object.keys(sim.state.utilities.districts).length) {
+		foundGame(sim); // saved before the city had power and water networks
+		sim.state.telemetry.lastSummary = computeSummary(sim);
+	}
 	let applied = 0, failed = 0;
 	for (const r of [...changes].sort((a, b) => a.seq - b.seq)) {
 		if (r.seq <= sim.state.lastCommandSeq) continue;

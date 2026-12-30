@@ -190,7 +190,7 @@ export function planPath(net: NetworkState, index: NetworkIndex, world: WorldInd
 		const ramp0 = Math.abs(forced - e0) / maxGrade;
 		const ramp1 = Math.abs(forced - e1) / maxGrade;
 		if (length < ramp0 + ramp1 + PROFILE_STEP_M) {
-			errors.push(`Too short for a ${req.grade === 'tunnel' ? 'tunnel' : 'viaduct'}: ramps at ${Math.round(maxGrade * 100)} % need about ${Math.round(ramp0)} m at each end (${Math.round(ramp0 + ramp1 + PROFILE_STEP_M)} m in total).`);
+			errors.push(`Too short for a ${req.grade === 'tunnel' ? 'tunnel' : 'viaduct'}: ramps at ${Math.round(maxGrade * 100)}% need about ${Math.round(ramp0)} m at each end (${Math.round(ramp0 + ramp1 + PROFILE_STEP_M)} m in total).`);
 		}
 		for (let i = 0; i < n; i++) {
 			if (sArr[i] >= ramp0 && sArr[i] <= length - ramp1) {
@@ -228,8 +228,8 @@ export function planPath(net: NetworkState, index: NetworkIndex, world: WorldInd
 			if (!errors.some(e => e.startsWith('Gradient') || e.startsWith('Too short'))) {
 				const need = Math.round(Math.abs(anyWater ? waterNeed : (forced ?? 0)) / maxGrade);
 				errors.push(anyWater
-					? `Gradient limit (${Math.round(maxGrade * 100)} %): start about ${need} m back from the water on each side so the ${goesUnder ? 'tunnel can get under' : 'deck can rise over'} it.`
-					: `Gradient limit (${Math.round(maxGrade * 100)} %) cannot be met here: lengthen the approach.`);
+					? `Gradient limit (${Math.round(maxGrade * 100)}%): start about ${need} m back from the water on each side so the ${goesUnder ? 'tunnel can get under' : 'deck can rise over'} it.`
+					: `Gradient limit (${Math.round(maxGrade * 100)}%) cannot be met here: lengthen the approach.`);
 			}
 		}
 		y[i] = v;
@@ -343,7 +343,7 @@ export function planPath(net: NetworkState, index: NetworkIndex, world: WorldInd
 			grade = Math.min(a.y, b.y) < 0 ? 'tunnel' : 'elevated';
 		}
 		const slope = Math.abs(b.y - a.y) / Math.max(1, Math.hypot(b.p.x - a.p.x, b.p.z - a.p.z));
-		if (slope > maxGrade + 0.01) errors.push(`Segment gradient ${(slope * 100).toFixed(1)} % exceeds ${Math.round(maxGrade * 100)} %.`);
+		if (slope > maxGrade + 0.01) errors.push(`Segment gradient ${(slope * 100).toFixed(1)}% exceeds ${Math.round(maxGrade * 100)}%.`);
 		const c = segmentCost(req.kind, req.roadClass, req.lanes, grade, len);
 		segments.push({ from: i - 1, to: i, grade, length: len, cost: c });
 		cost += c;

@@ -28,7 +28,7 @@ function App() {
 		bootstrap(canvas).then((eng) => {
 			if (cancelled) { eng.stop(); return; }
 			setEngine(eng);
-			if (import.meta.env.DEV) (window as unknown as { __engine: Engine }).__engine = eng; // debugging hook
+			if (import.meta.env.DEV) Object.assign(window, { __engine: eng, __cityUi: cityUi }); // debugging hook
 		}).catch(() => {
 			// Engine superseded during init (StrictMode remount): safe to ignore
 		});
@@ -60,12 +60,13 @@ function App() {
 		setSession(s);
 	}, []);
 
-	const run = useCallback(async (label: string, fn: () => Promise<SimClient>) => {
+	const run = useCallback(async (label: string, fn: () => Promise<SimClient>, isNew = false) => {
 		if (!engine) return;
 		setBusy(label);
 		setError(null);
 		try {
 			attach(engine, await fn());
+			if (isNew) cityUi.set({ intro: true });
 		} catch (e) {
 			setError((e as Error).message || String(e));
 		} finally {
@@ -76,7 +77,7 @@ function App() {
 	const onNew = (name: string) => void run('Laying out Copenhagen: streets, harbour, buildings, metro…', async () => {
 		const init = await buildCityInit(engine!.getGrid(), name, (Math.random() * 2 ** 31) | 0);
 		return SimClient.create(crypto.randomUUID(), init);
-	});
+	}, true);
 	const onOpen = (id: string) => void run('Loading city and replaying recent changes…', () => SimClient.load(id));
 
 	return (

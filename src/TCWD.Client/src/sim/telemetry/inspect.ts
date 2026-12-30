@@ -6,6 +6,8 @@ import { vehiclePositions } from '../transit/vehicles';
 import { segmentFreeFlowMin } from '../network/Network';
 import { counts } from '../agents/population';
 import { TRANSIT_SPECS } from '../config';
+import { BUILDING_NAME } from '../land/openings';
+import { monthLabel } from '../calendar';
 
 /**
  * Click inspection. Picks the closest thing under the cursor in priority
@@ -33,7 +35,7 @@ export function inspectAt(sim: Simulation, at: Vec2, time: number, radius: numbe
 			person: person ? { id: person.id, role: person.role, home: person.home, work: person.work, car: person.car, expectedCommuteMin: person.expectedCommuteMin } : null,
 			homeName: buildingName(sim, trip.origin),
 			destName: buildingName(sim, trip.dest),
-			bottleneck: seg ? { seg: seg.id, vc: trip.bottleneckVC, name: `${seg.roadClass} road #${seg.id}` } : null,
+			bottleneck: seg ? { seg: seg.id, vc: trip.bottleneckVC, name: 'the busiest street on the way' } : null,
 		};
 	}
 
@@ -98,17 +100,20 @@ export function inspectBuilding(sim: Simulation, id: number): Inspection {
 	}
 	const problems: string[] = [];
 	const access = sim.access.get(id);
+	if (b.openAt > st.tick) problems.push(`Being built. Opens ${monthLabel(Math.round(b.openAt / 1440))}.`);
+	if (b.darkHours >= 1) problems.push(`No electricity for ${Math.round(b.darkHours)} hours on a typical day last month.`);
+	if (b.dryHours >= 1) problems.push(`No water for ${Math.round(b.dryHours)} hours on a typical day last month.`);
 	if (!access) problems.push('No street access within 320 m: nobody can get here.');
 	if (b.abandoned) problems.push('Abandoned.');
 	if (b.kind === 'commercial') {
 		if (b.goodsNeeded > 0 && b.goodsYesterday < b.goodsNeeded * 0.6) problems.push(`Short of goods (${b.goodsYesterday}/${b.goodsNeeded} truckloads).`);
-		if (b.visitsYesterday < b.capacity * 1.2) problems.push('Few customers: poor accessibility or competition.');
+		if (b.visitsYesterday < b.capacity * 1.2) problems.push('Few customers: hard to reach, or too much competition.');
 	}
-	if ((b.kind === 'office' || b.kind === 'commercial' || b.kind === 'industrial') && assigned[id] * st.agentScale < b.capacity * 0.5) {
+	if ((b.kind === 'office' || b.kind === 'commercial' || b.kind === 'industrial') && assigned[id] * st.agentScale < b.capacity * 0.5 && b.openAt <= st.tick) {
 		problems.push('Not enough workers can reach this place.');
 	}
 	if (b.kind === 'residential') {
-		if (n && commuteSum / n > 50) problems.push(`Long commutes (${Math.round(commuteSum / n)} min avg).`);
+		if (n && commuteSum / n > 50) problems.push(`Long commutes (${Math.round(commuteSum / n)} minutes on average).`);
 		if (b.daysUnserviced > 4 && sim.day > 3) problems.push('No service vehicle visits: build a service depot nearby.');
 	}
 	return {
@@ -126,5 +131,6 @@ export function inspectBuilding(sim: Simulation, id: number): Inspection {
 function buildingName(sim: Simulation, id: number): string {
 	const b = sim.state.buildings[id];
 	if (!b) return id < 0 ? 'Outside the city' : '—';
-	return `${b.kind} #${b.id}`;
+	if (b.kind === 'residential') return 'home';
+	return (BUILDING_NAME[b.kind] ?? b.kind).toLowerCase();
 }

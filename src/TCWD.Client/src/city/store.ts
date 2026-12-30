@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { BuildingKind, Grade, RoadClass, TransitMode, Vec2, ZoneType } from '../sim/core/types';
+import type { BuildingKind, Grade, HousingProject, RoadClass, TransitMode, Vec2, ZoneType } from '../sim/core/types';
 import type { GradeRequest, PathPlan } from '../sim/network/planner';
 import type { Inspection } from '../sim/worker/protocol';
 import type { NetworkOverlay } from '../rendering/city/NetworkRenderer';
@@ -19,6 +19,7 @@ export type ToolId =
 	| 'line'
 	| 'zone'
 	| 'service'
+	| 'housing'
 	| 'upgrade'
 	| 'bulldoze'
 	| 'isochrone';
@@ -40,6 +41,19 @@ export interface LineDraft {
 	vehicles: number;
 }
 
+/** The build menu's sections. */
+export type BuildCategory = 'homes' | 'power' | 'water' | 'transport' | 'services' | 'zoning';
+
+export type PanelId = 'none' | 'budget' | 'power' | 'water' | 'people' | 'transport' | 'impacts' | 'lines' | 'layers';
+
+/** Where the building being placed would go, or why it can't. */
+export interface SitePreview {
+	ok: boolean;
+	why: string;
+	/** Rooftop solar: usable roof under the cursor. */
+	roofM2: number;
+}
+
 export interface Toast {
 	id: number;
 	text: string;
@@ -53,6 +67,11 @@ export interface CityUiState {
 	zone: ZoneType;
 	brush: number; // metres
 	service: BuildingKind;
+	project: HousingProject;
+	build: BuildCategory | null;
+	site: SitePreview | null;
+	/** Welcome card, shown once per opened new city. */
+	intro: boolean;
 	upgrade: { roadClass: RoadClass; lanes: number; busLane: boolean; oneWay: boolean };
 	isoMode: 'transit' | 'car';
 	line: LineDraft | null;
@@ -61,7 +80,7 @@ export interface CityUiState {
 	inspectAt: Vec2 | null;
 	netOverlay: NetworkOverlay;
 	parcelLayer: ParcelLayer;
-	panel: 'none' | 'budget' | 'transport' | 'impacts' | 'lines' | 'layers';
+	panel: PanelId;
 	toasts: Toast[];
 	showAgents: boolean;
 	/** X-ray view: the surface fades under a soil veil so tunnels and stations stand out. */
@@ -75,6 +94,10 @@ const initial: CityUiState = {
 	zone: 'residential',
 	brush: 40,
 	service: 'school',
+	project: 'courtyard',
+	build: null,
+	site: null,
+	intro: false,
 	upgrade: { roadClass: 'arterial', lanes: 2, busLane: false, oneWay: false },
 	isoMode: 'transit',
 	line: null,
@@ -115,7 +138,7 @@ export const cityUi = {
 		setTimeout(() => cityUi.set({ toasts: state.toasts.filter(x => x.id !== t.id) }), tone === 'error' ? 5000 : 3200);
 	},
 	setTool(tool: ToolId): void {
-		cityUi.set({ tool, plan: null });
+		cityUi.set({ tool, plan: null, site: null });
 	},
 	/** Only one map layer shows at a time: picking one turns any other off. */
 	setLayer(layer: { net?: NetworkOverlay; land?: ParcelLayer } | null): void {

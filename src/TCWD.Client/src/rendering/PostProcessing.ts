@@ -68,7 +68,7 @@ export class PostProcessing {
 		this.edgePass = new ShaderPass(EdgeShader);
 		this.edgePass.uniforms.resolution.value = resolution.clone();
 		this.edgePass.uniforms.edgeColor.value = new THREE.Color(0x505050);
-		this.edgePass.uniforms.edgeOpacity.value = 0.35;
+		this.edgePass.uniforms.edgeOpacity.value = 0.1; // a hint of outline; the materials carry the detail
 		this.edgePass.uniforms.depthThreshold.value = 0.0015;
 		this.edgePass.enabled = true;
 		this.composer.addPass(this.edgePass);

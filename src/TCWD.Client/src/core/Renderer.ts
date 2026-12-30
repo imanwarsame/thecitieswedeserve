@@ -14,7 +14,8 @@ export class Renderer {
 		this.renderer.shadowMap.enabled = EngineConfig.renderer.shadows;
 		this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 		this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-		this.renderer.toneMapping = THREE.NoToneMapping;
+		this.renderer.toneMapping = THREE.NeutralToneMapping; // keeps brick and render true, rolls off sunlit whites
+		this.renderer.toneMappingExposure = 1;
 		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, EngineConfig.renderer.maxPixelRatio));
 		this.renderer.setSize(canvas.clientWidth, canvas.clientHeight);
 

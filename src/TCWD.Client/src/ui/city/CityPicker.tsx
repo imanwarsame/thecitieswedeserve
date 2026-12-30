@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { CityStore, type CityMeta } from '../../persistence/CityStore';
+import { monthLabel } from '../../sim/calendar';
 import { int, money } from './format';
 import s from './hud.module.css';
 
@@ -18,9 +19,9 @@ export function CityPicker({ onNew, onOpen, busy, error }: { onNew: (name: strin
 	return (
 		<div className={`${s.sheet} ${s.ticked} ${s.picker}`} role="dialog" aria-label="Choose a city">
 			<div className={s.pickerHead}>
-				<span className={s.label}>The Cities We Deserve · city study</span>
-				<h1 className={s.pickerTitle}>Plan a city, then watch it travel.</h1>
-				<p className={s.hint}>Citizens live, work, shop and commute on the network you draw. Every change is measured. Your cities are saved in this browser.</p>
+				<span className={s.label}>The Cities We Deserve</span>
+				<h1 className={s.pickerTitle}>Run Copenhagen for four years.</h1>
+				<p className={s.hint}>Build homes, power, water and transport with the city's money, set the taxes, and see what each decision does to the people who live there. Cities are saved in this browser.</p>
 			</div>
 			<div className={s.pickerBody}>
 				<form className={s.field} onSubmit={e => { e.preventDefault(); if (name.trim()) onNew(name.trim()); }}>
@@ -42,7 +43,7 @@ export function CityPicker({ onNew, onOpen, busy, error }: { onNew: (name: strin
 							<div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
 								<strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</strong>
 								<span className={s.muted}>
-									<span className={s.figure} style={{ fontSize: 11 }}>Day {c.day + 1} · {int(c.population)} pop · {money(c.cash)}</span>
+									<span className={s.figure} style={{ fontSize: 11 }}>{monthLabel(c.day)} · {int(c.population)} pop · {money(c.cash)}</span>
 									{' · '}{new Date(c.updatedAt).toLocaleString()}
 								</span>
 							</div>

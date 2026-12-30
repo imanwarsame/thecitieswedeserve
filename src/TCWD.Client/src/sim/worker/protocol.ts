@@ -1,12 +1,15 @@
 import type {
 	Building, DayLedger, EconomyState, HourSample, ImpactReport, MetricsSummary, NetNode, Segment, SimState,
-	TransitLine, Trip, Loan,
+	TransitLine, Trip, Loan, UtilitiesState, GameState,
 } from '../state';
 import type { Command, CommandResult } from '../commands';
 import type { CityInit } from '../create';
 import type { LinePattern } from '../transit/lines';
 import type { SpeedName } from '../config';
 import type { Vec2, ZoneType } from '../core/types';
+import type { OutlookMonth } from '../utilities/utilities';
+import type { GoalStatus } from '../game/goals';
+import type { Issue } from '../game/advisor';
 
 /**
  * Messages between the main thread (renderer/UI) and the simulation worker.
@@ -48,6 +51,9 @@ export interface BuildingsMirror {
 	version: number;
 	buildings: (Building | null)[];
 	access: [number, number][]; // building id → access node
+	/** Building id → its substation / pumping station, or -1. */
+	powerDistrict: Int32Array;
+	waterDistrict: Int32Array;
 }
 
 export interface ParcelsMirror {
@@ -55,6 +61,8 @@ export interface ParcelsMirror {
 	zones: ZoneType[];
 	landValue: number[];
 	zonable: Uint8Array;
+	/** 1 = open land that can be built on. */
+	free: Uint8Array;
 }
 
 export interface FlowsMirror {
@@ -75,8 +83,18 @@ export interface TelemetryMirror {
 	impacts: ImpactReport[];
 	ledger: DayLedger[];
 	today: EconomyState['today'];
-	upkeep: EconomyState['today'];
-	economy: { cash: number; taxRates: EconomyState['taxRates']; funding: EconomyState['funding']; loans: Loan[]; demand: EconomyState['demand']; daysNegative: number };
+	economy: { cash: number; taxRates: EconomyState['taxRates']; policy: EconomyState['policy']; taxBase: EconomyState['taxBase']; funding: EconomyState['funding']; loans: Loan[]; demand: EconomyState['demand']; monthsNegative: number };
+	/** Expected month, line by line, at today's rates and use. */
+	projected: EconomyState['today'];
+	utilities: UtilitiesState;
+	outlook: { power: OutlookMonth[]; water: OutlookMonth[] };
+	/** Storage installed: MWh and ML. */
+	storage: { power: number; water: number };
+	/** ML a day available now, by source. */
+	waterSources: { mains: number; groundwater: number; works: number; desalination: number; total: number };
+	game: GameState;
+	goals: GoalStatus[];
+	issues: Issue[];
 	failedTripsToday: number;
 	/** Real boardings per line: last 24 completed hours, and the hour in progress. */
 	lineBoardHours: Record<number, number[]>;

@@ -1,62 +1,55 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Building } from '../../sim/state';
 import type { BuiltGrid } from '../../grid/GridBuilder';
-import type { ModelFactory } from '../../assets/ModelFactory';
-import { KIND_SPECS } from '../../sim/config';
-import { createBuildingModel, type BuildingType } from '../BuildingModels';
-import { C3 } from './palette3d';
-import { FootprintBuildings } from './FootprintBuildings';
 import type { CityFile } from '../../city/cityFile';
+import { HOUSING, KIND_SPECS, POWER } from '../../sim/config';
+import { FootprintBuildings, writeState } from './FootprintBuildings';
+import { FacadeBuilder, facadeMaterial, lookOf, seedOf, Surface, type Look, type VertexRange } from './facades';
+import { crane, hasPlantModel, plantGeometry, turbine } from './plants';
+import { RibbonBuilder, swapGeometry } from './ribbons';
 
 /**
  * Buildings from the worker's buildings mirror.
- *  - Baseline buildings are the real city's footprints (FootprintBuildings),
- *    extruded once; demolished ones are hidden, abandoned ones greyed.
- *  - Grown buildings are extruded parcel footprints whose height follows
- *    their level, merged into one mesh per rebuild.
- *  - Player-placed services use the procedural/GLB building models.
+ *  - Baseline buildings are the real city's footprints (FootprintBuildings).
+ *  - Grown buildings, housing projects, schools and depots are extruded from
+ *    the parcels they stand on, with the same façades.
+ *  - Power and water plants have their own models (plants.ts). Rooftop solar
+ *    is drawn as panels on the roofs it covers.
+ *  - Anything not open yet is a building site: a bare frame that rises month
+ *    by month beside a crane.
  */
-const FLOOR_M = 3.2;
-
-const PLACED_MODEL: Partial<Record<Building['kind'], BuildingType>> = {
-	school: 'school',
-	leisure: 'leisure',
-	park: 'park',
-	solar: 'solar',
-	wind: 'wind',
-	gas: 'gas',
-	dataCentre: 'dataCentre',
+const FLOOR_M = 3.1;
+const LOOK: Partial<Record<Building['kind'], Look>> = {
+	residential: 'res', commercial: 'com', office: 'off', industrial: 'ind', serviceDepot: 'ind', dataCentre: 'ind', school: 'sch', leisure: 'lei',
 };
+const FRAME = new THREE.Color('#b3aea4');
+const GRASS = new THREE.Color('#7d9a58');
+const PATH = new THREE.Color('#cbbd9d');
 
-const GROWN_COLOR: Record<string, THREE.Color> = {
-	residential: new THREE.Color('#f1ede6'),
-	commercial: C3.building.commercial,
-	office: C3.building.office,
-	industrial: C3.building.industrial,
-	serviceDepot: new THREE.Color('#d8d4cc'),
-};
+export interface CutDistricts { power: ReadonlySet<number>; of: Int32Array }
 
 export class BuildingRenderer {
 	readonly group = new THREE.Group();
 	private grid: BuiltGrid;
 	private footprints: FootprintBuildings | null = null;
-	private lastBuildings: readonly (Building | null)[] = [];
+	private buildings: readonly (Building | null)[] = [];
+	private now = 0;
+	private cut: CutDistricts | null = null;
 	private grown: THREE.Mesh;
-	private placed = new Map<number, THREE.Object3D>();
-	private modelFactory: ModelFactory | undefined;
-	/** Map from mesh → building id for picking (placed models). */
-	readonly meshToBuilding = new Map<THREE.Object3D, number>();
-	private grownIds: number[] = [];
+	private grownRanges = new Map<number, VertexRange>();
+	/** Building sites' cranes and parks' lawns. */
+	private extras: THREE.Mesh;
+	private plants = new Map<number, THREE.Object3D>();
+	private rotors: THREE.Mesh[] = [];
+	private plantMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, metalness: 0.05, side: THREE.DoubleSide, fog: false });
+	private solar: { x: number; z: number }[] = [];
 
-	constructor(parent: THREE.Object3D, grid: BuiltGrid, modelFactory?: ModelFactory) {
+	constructor(parent: THREE.Object3D, grid: BuiltGrid) {
 		this.group.name = 'city-buildings';
 		this.grid = grid;
-		this.modelFactory = modelFactory;
-		this.grown = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0, fog: false }));
-		this.grown.castShadow = true;
-		this.grown.receiveShadow = true;
-		this.group.add(this.grown);
+		this.grown = new THREE.Mesh(new THREE.BufferGeometry(), facadeMaterial());
+		this.extras = new THREE.Mesh(new THREE.BufferGeometry(), this.plantMat);
+		for (const m of [this.grown, this.extras]) { m.castShadow = true; m.receiveShadow = true; this.group.add(m); }
 		parent.add(this.group);
 	}
 
@@ -65,97 +58,218 @@ export class BuildingRenderer {
 		if (this.footprints) return;
 		this.footprints = new FootprintBuildings(file);
 		this.group.add(this.footprints.mesh);
-		this.applyFootprints();
+		this.refreshStates();
 	}
 
-	private applyFootprints(): void {
-		if (!this.footprints) return;
-		const alive = new Map<string, Building>();
-		for (const b of this.lastBuildings) if (b && b.ref) alive.set(b.ref, b);
-		this.footprints.update(alive);
+	/** Whether anything is being built, so its progress needs redrawing now and then. */
+	get building(): boolean {
+		return this.buildings.some(b => b && b.openAt > this.now);
 	}
 
-	setBuildings(buildings: readonly (Building | null)[]): void {
-		this.lastBuildings = buildings;
-		this.applyFootprints();
-		this.meshToBuilding.clear();
+	setBuildings(buildings: readonly (Building | null)[], now: number): void {
+		this.buildings = buildings;
+		this.now = now;
+		this.solar = buildings.filter((b): b is Building => !!b && b.kind === 'solar' && b.openAt <= now);
+		this.rebuild();
+		this.refreshStates();
+	}
 
-		// Placed service models
-		const seen = new Set<number>();
-		for (const b of buildings) {
-			if (!b || b.ref || b.origin !== 'placed') continue;
-			const type = PLACED_MODEL[b.kind];
-			if (!type) continue;
-			seen.add(b.id);
-			if (this.placed.has(b.id)) continue;
-			const cell = b.parcel >= 0 ? this.grid.cells[b.parcel] : undefined;
-			const model = createBuildingModel(type, this.modelFactory, cell);
-			model.root.position.set(b.x, 0, b.z);
-			model.root.traverse(o => { if (o instanceof THREE.Mesh) { o.castShadow = true; this.meshToBuilding.set(o, b.id); } });
-			this.group.add(model.root);
-			this.placed.set(b.id, model.root);
+	/** Which substations are off: the windows they feed go dark. */
+	setCut(cut: CutDistricts): void {
+		const was = this.cut;
+		this.cut = cut;
+		if (was && was.of === cut.of && was.power.size === cut.power.size && [...cut.power].every(d => was.power.has(d))) return;
+		this.refreshStates();
+	}
+
+	/** Turn the turbines. */
+	animate(seconds: number): void {
+		for (const r of this.rotors) r.rotation.z = -seconds * 1.1 + r.id;
+	}
+
+	private isDark = (b: Building): boolean => !!this.cut && this.cut.power.has(this.cut.of[b.id]);
+	private isSolar = (b: Building): boolean => this.solar.some(s => Math.hypot(s.x - b.x, s.z - b.z) <= POWER.solarRadiusM);
+
+	private refreshStates(): void {
+		if (this.footprints) {
+			const alive = new Map<string, Building>();
+			for (const b of this.buildings) if (b && b.ref) alive.set(b.ref, b);
+			this.footprints.update(alive, this.isDark, this.isSolar);
 		}
-		for (const [id, obj] of this.placed) {
-			if (seen.has(id)) {
-				obj.traverse(o => { if (o instanceof THREE.Mesh) this.meshToBuilding.set(o, id); });
+		const st = this.grown.geometry.getAttribute('aState') as THREE.BufferAttribute | undefined;
+		if (!st) return;
+		for (const [id, r] of this.grownRanges) {
+			const b = this.buildings[id];
+			if (b) writeState(st, r, (b.abandoned ? 2 : 0) | (this.isDark(b) ? 4 : 0) | (this.isSolar(b) ? 8 : 0));
+		}
+		st.needsUpdate = true;
+	}
+
+	private rebuild(): void {
+		const out = new FacadeBuilder();
+		const extra = new RibbonBuilder();
+		this.grownRanges.clear();
+		const seen = new Set<number>();
+		for (const b of this.buildings) {
+			if (!b || b.ref || b.kind === 'solar') continue;
+			const site = b.openAt > this.now;
+			if (hasPlantModel(b.kind) && !site) { seen.add(b.id); this.plant(b); continue; }
+			const parcels = b.parcels.length ? b.parcels : b.parcel >= 0 ? [b.parcel] : [];
+			if (b.kind === 'park') {
+				for (const id of parcels) this.lawn(extra, id, site);
 				continue;
 			}
+			const start = out.count;
+			this.extrude(out, b, parcels, site);
+			this.grownRanges.set(b.id, { start, count: out.count - start });
+			if (site && b.origin === 'placed') crane(extra, b.x + 6, b.z + 6, this.height(b));
+		}
+		for (const [id, obj] of this.plants) {
+			if (seen.has(id)) continue;
 			obj.removeFromParent();
 			obj.traverse(o => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
-			this.placed.delete(id);
+			this.plants.delete(id);
 		}
-
-		// Grown + procedural: extruded footprints
-		const parts: THREE.BufferGeometry[] = [];
-		this.grownIds = [];
-		for (const b of buildings) {
-			if (!b || b.ref || PLACED_MODEL[b.kind]) continue;
-			const g = this.footprint(b);
-			if (!g) continue;
-			parts.push(g);
-			this.grownIds.push(b.id);
-		}
-		this.grown.geometry.dispose();
-		this.grown.geometry = parts.length ? mergeGeometries(parts, false) ?? new THREE.BufferGeometry() : new THREE.BufferGeometry();
-		for (const p of parts) p.dispose();
+		this.rotors = [...this.plants.values()].flatMap(o => (o.userData.rotor ? [o.userData.rotor as THREE.Mesh] : []));
+		swapGeometry(this.grown, out.build());
+		swapGeometry(this.extras, extra.build());
 	}
 
-	private footprint(b: Building): THREE.BufferGeometry | null {
-		const cell = b.parcel >= 0 ? this.grid.cells[b.parcel] : null;
-		const floors = Math.max(1, b.level * KIND_SPECS[b.kind].floorsPerLevel);
-		const h = floors * FLOOR_M;
-		const shape = new THREE.Shape();
-		if (cell && cell.vertices.length >= 3) {
-			const inset = 0.78;
-			cell.vertices.forEach((v, i) => {
-				const x = cell.center.x + (v.x - cell.center.x) * inset;
-				const z = cell.center.y + (v.y - cell.center.y) * inset;
-				if (i === 0) shape.moveTo(x, -z);
-				else shape.lineTo(x, -z);
-			});
-		} else {
-			const r = Math.sqrt(b.footprint) / 2;
-			shape.moveTo(b.x - r, -(b.z - r));
-			shape.lineTo(b.x + r, -(b.z - r));
-			shape.lineTo(b.x + r, -(b.z + r));
-			shape.lineTo(b.x - r, -(b.z + r));
+	private height(b: Building): number {
+		const floors = b.floors || Math.max(1, b.level * KIND_SPECS[b.kind].floorsPerLevel);
+		return hasPlantModel(b.kind) ? 9 : Math.max(1, floors) * FLOOR_M + (b.floors > 10 ? 0 : 1.5);
+	}
+
+	private extrude(out: FacadeBuilder, b: Building, parcels: number[], site: boolean): void {
+		const seed = seedOf(b.id + 5000);
+		const look = lookOf(LOOK[b.kind] ?? 'none', seed, this.height(b), false);
+		const h = this.height(b);
+		if (site) {
+			// Up to the height reached so far.
+			const project = b.homes ? Object.values(HOUSING).find(x => x.homes === b.homes) : undefined;
+			const total = (project?.buildMonths ?? KIND_SPECS[b.kind].buildMonths) * 1440 || 1440;
+			const done = Math.max(0.12, Math.min(1, 1 - (b.openAt - this.now) / total));
+			const frame = { ...look, wall: Surface.frame, color: FRAME, roof: Surface.flatRoof, roofColor: FRAME, seed };
+			for (const rings of this.plots(b, parcels, 0.86)) out.add({ ...frame, rings, h: Math.max(1.2, h * done) });
+			return;
 		}
-		const g = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false });
-		g.rotateX(-Math.PI / 2);
-		const color = b.abandoned ? C3.building.abandoned : GROWN_COLOR[b.kind] ?? GROWN_COLOR.residential;
-		const n = g.getAttribute('position').count;
-		const cols = new Float32Array(n * 3);
-		for (let i = 0; i < n; i++) { cols[i * 3] = color.r; cols[i * 3 + 1] = color.g; cols[i * 3 + 2] = color.b; }
-		g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-		g.deleteAttribute('uv');
-		return g.index ? g.toNonIndexed() : g;
+		if (b.floors > 10) {
+			// A tower on a two-storey base.
+			for (const rings of this.plots(b, parcels, 0.95)) out.add({ ...look, rings, h: 7.4, wall: Surface.homeShop, roof: Surface.flatRoof, roofColor: GRASS });
+			const r = 11.5;
+			out.add({ ...look, rings: [square(b.x, b.z, r)], h, roof: Surface.flatRoof });
+			out.add({ ...look, rings: [square(b.x, b.z, 4)], y0: h, h: h + 3.5, wall: Surface.plain, roof: Surface.flatRoof });
+			return;
+		}
+		const inset = b.homes ? (b.floors <= 3 ? 0.88 : 0.98) : b.origin === 'placed' ? 0.94 : 0.8;
+		for (const rings of this.plots(b, parcels, inset)) out.add({ ...look, rings, h });
+	}
+
+	/** The outlines a building covers: its parcels, drawn in a little from their edges. */
+	private plots(b: Building, parcels: number[], inset: number): THREE.Vector2[][][] {
+		const out: THREE.Vector2[][][] = [];
+		// Terraces are separate houses; everything else on several parcels is one building.
+		const terraces = b.homes > 0 && b.floors <= 3;
+		if (parcels.length > 1 && !terraces) {
+			const outline = mergeCells(parcels.map(id => this.grid.cells[id]?.vertices ?? []));
+			if (outline) {
+				const c = outline.reduce((a, p) => a.add(p), new THREE.Vector2()).divideScalar(outline.length);
+				const scaled = (k: number) => outline.map(p => p.clone().sub(c).multiplyScalar(k).add(c));
+				const rings = [scaled(0.95)];
+				if (b.homes && b.floors < 10) rings.push(scaled(0.42).reverse());
+				return [rings];
+			}
+		}
+		for (const id of parcels) {
+			const cell = this.grid.cells[id];
+			if (!cell || cell.vertices.length < 3) continue;
+			out.push([cell.vertices.map(v => new THREE.Vector2(cell.center.x + (v.x - cell.center.x) * inset, cell.center.y + (v.y - cell.center.y) * inset))]);
+		}
+		return out.length ? out : [[square(b.x, b.z, Math.sqrt(b.footprint) / 2)]];
+	}
+
+	private lawn(out: RibbonBuilder, id: number, site: boolean): void {
+		const cell = this.grid.cells[id];
+		if (!cell) return;
+		const n = cell.vertices.length;
+		for (let i = 0; i < n; i++) {
+			const a = cell.vertices[i], b = cell.vertices[(i + 1) % n];
+			out.face([a.x, 0.2, a.y], [b.x, 0.2, b.y], [cell.center.x, 0.2, cell.center.y], [cell.center.x, 0.2, cell.center.y], site ? PATH : GRASS);
+		}
+		if (!site) out.disc(cell.center.x, 0.24, cell.center.y, 1.6, PATH);
+	}
+
+	private plant(b: Building): void {
+		if (this.plants.has(b.id)) return;
+		let root: THREE.Object3D;
+		if (b.kind === 'wind') {
+			const t = turbine(this.plantMat);
+			root = t.root;
+			root.userData.rotor = t.rotor;
+			root.rotation.y = -0.6; // face the prevailing south-westerly
+		} else {
+			root = new THREE.Mesh(plantGeometry(b.kind), this.plantMat);
+			// Founded stations squeeze in between existing buildings.
+			if (b.origin === 'baseline') root.scale.setScalar(0.6);
+		}
+		root.position.set(b.x, 0.1, b.z);
+		root.traverse(o => { o.castShadow = true; o.receiveShadow = true; });
+		this.group.add(root);
+		this.plants.set(b.id, root);
 	}
 
 	dispose(): void {
 		this.footprints?.dispose();
-		for (const obj of this.placed.values()) obj.removeFromParent();
+		for (const o of this.plants.values()) o.traverse(m => { if (m instanceof THREE.Mesh) m.geometry.dispose(); });
 		this.grown.geometry.dispose();
 		(this.grown.material as THREE.Material).dispose();
+		this.extras.geometry.dispose();
+		this.plantMat.dispose();
 		this.group.removeFromParent();
 	}
+}
+
+function square(x: number, z: number, r: number): THREE.Vector2[] {
+	return [new THREE.Vector2(x - r, z - r), new THREE.Vector2(x + r, z - r), new THREE.Vector2(x + r, z + r), new THREE.Vector2(x - r, z + r)];
+}
+
+/**
+ * The outline around adjoining parcels: edges two parcels share cancel out,
+ * the rest join into a loop. Null if they don't form one simple outline.
+ */
+function mergeCells(cells: { x: number; y: number }[][]): THREE.Vector2[] | null {
+	const key = (p: { x: number; y: number }) => `${Math.round(p.x * 10)},${Math.round(p.y * 10)}`;
+	const edges = new Map<string, { a: string; b: string; p: { x: number; y: number } }>();
+	for (const raw of cells) {
+		const ring = THREE.ShapeUtils.area(raw as THREE.Vector2[]) > 0 ? raw : [...raw].reverse();
+		ring.forEach((p, i) => {
+			const a = key(p), b = key(ring[(i + 1) % ring.length]);
+			if (a === b) return;
+			if (!edges.delete(`${b}>${a}`)) edges.set(`${a}>${b}`, { a, b, p });
+		});
+	}
+	const next = new Map<string, { b: string; p: { x: number; y: number } }>();
+	for (const e of edges.values()) {
+		if (next.has(e.a)) return null;
+		next.set(e.a, e);
+	}
+	const first = next.keys().next().value;
+	if (first === undefined) return null;
+	const loop: THREE.Vector2[] = [];
+	for (let k = first; ;) {
+		const e = next.get(k);
+		if (!e) return null;
+		next.delete(k);
+		loop.push(new THREE.Vector2(e.p.x, e.p.y));
+		k = e.b;
+		if (k === first) break;
+	}
+	if (next.size) return null;
+	// Straighten small kinks where parcels met.
+	const out = loop.filter((p, i) => {
+		const a = loop[(i + loop.length - 1) % loop.length], b = loop[(i + 1) % loop.length];
+		const len = a.distanceTo(b) || 1;
+		return Math.abs((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / len > 1.2;
+	});
+	return out.length >= 3 ? out : null;
 }

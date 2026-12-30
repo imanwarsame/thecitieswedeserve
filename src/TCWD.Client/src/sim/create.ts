@@ -5,7 +5,10 @@ import { createRng } from './core/rng';
 import { createNetwork } from './network/Network';
 import { buildBaselineRoads, buildRoadGraph, type RoadGraphDef } from './network/baseline';
 import { importTransit, type TransitDef } from './transit/importTransit';
-import { createEconomy } from './economy/economy';
+import { createEconomy, foundEconomy } from './economy/economy';
+import { emptyUtilities, foundUtilities } from './utilities/utilities';
+import { createGame } from './game/game';
+import { addNews } from './game/events';
 import { createTelemetry, computeSummary } from './telemetry/telemetry';
 import { Simulation } from './Simulation';
 import { addBuilding, capacityFor, computeLandValues } from './land/growth';
@@ -54,9 +57,21 @@ export function emptyState(name: string, seed: number, world: WorldDef): SimStat
 		freightQueue: [],
 		flows: { volAB: [], volBA: [], curAB: [], curBA: [], walk: [], curWalk: [], ride: {}, curRide: {}, stopUse: {}, curStopUse: {}, epoch: 0 },
 		economy: createEconomy(),
+		utilities: emptyUtilities(),
+		game: createGame(),
 		telemetry: createTelemetry(),
 		lastCommandSeq: 0,
 	};
+}
+
+/** Copenhagen is nearly full: growth needs new homes. */
+const FOUNDING_FILL = 0.965;
+
+/** Networks, books and the opening message. Also run on cities saved before these existed. */
+export function foundGame(sim: Simulation): void {
+	foundUtilities(sim);
+	foundEconomy(sim);
+	addNews(sim, 'info', 'Welcome to City Hall', 'You have four years until the election. Keep the lights on, the taps running and people on your side.');
 }
 
 export function createCity(init: CityInit): Simulation {
@@ -91,13 +106,14 @@ export function createCity(init: CityInit): Simulation {
 		if (def.kind === 'residential') resCapacity += b.capacity;
 	}
 
-	st.agentScale = Math.max(1, Math.ceil((resCapacity * 0.85) / AGENTS.targetAgents));
+	st.agentScale = Math.max(1, Math.ceil((resCapacity * FOUNDING_FILL) / AGENTS.targetAgents));
 	st.tick = 0;
 	if (init.transit) importTransit(sim, init.transit);
 	sim.ensureDerived();
 	computeAccessibility(sim);
 	computeLandValues(sim);
-	seedPopulation(sim);
+	seedPopulation(sim, FOUNDING_FILL);
+	foundGame(sim);
 
 	// Fast-forward to the start time of day without simulating trips.
 	const start = init.startMinute ?? 6 * 60;

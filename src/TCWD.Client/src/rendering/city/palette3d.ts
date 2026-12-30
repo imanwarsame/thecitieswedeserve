@@ -1,16 +1,18 @@
 import * as THREE from 'three';
 
 /**
- * 3D colours for the city layer. The scene is a white study model; the
- * network reads as chipboard and graphite, transit lines carry the only
- * saturated colour, and the redline marks tools and problems.
+ * 3D colours for the city layer: asphalt, stone and concrete as they look in
+ * daylight. Transit lines carry the saturated colour, and the redline marks
+ * tools and problems.
  */
 export const C3 = {
-	asphalt: new THREE.Color('#d9d5ce'),
-	asphaltArterial: new THREE.Color('#cbc6be'),
-	asphaltHighway: new THREE.Color('#b9b3aa'),
-	deck: new THREE.Color('#eeebe5'),
-	pier: new THREE.Color('#d2cdc5'),
+	asphalt: new THREE.Color('#85837f'),
+	asphaltArterial: new THREE.Color('#74736f'),
+	asphaltHighway: new THREE.Color('#686764'),
+	pavement: new THREE.Color('#b9b3a7'),
+	marking: new THREE.Color('#e4e1d8'),
+	deck: new THREE.Color('#8b8883'),
+	pier: new THREE.Color('#aaa59b'),
 	tunnel: new THREE.Color('#5b6068'),
 	tunnelUnder: new THREE.Color('#33373d'),
 	rail: new THREE.Color('#4b5058'),

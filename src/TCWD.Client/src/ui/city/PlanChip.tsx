@@ -1,32 +1,75 @@
 import { useCityUi } from '../../city/store';
-import { money } from './format';
+import { HOUSING, KIND_SPECS } from '../../sim/config';
+import { monthLabel } from '../../sim/calendar';
+import { BUILDING_NAME, effectText } from '../../sim/land/openings';
+import { firmSupply, tightest } from '../../sim/utilities/utilities';
+import { powerFactor, waterFactor } from '../../sim/utilities/demand';
+import { useSim } from './CityContext';
+import { fig, money, pct } from './format';
 import s from './hud.module.css';
+import g from './game.module.css';
 
-const GRADE_WORD: Record<string, string> = { ground: 'at grade', bridge: 'bridge', elevated: 'viaduct', tunnel: 'tunnel' };
+const GRADE_WORD: Record<string, string> = { ground: 'at street level', bridge: 'bridge', elevated: 'viaduct', tunnel: 'tunnel' };
 
-/** Live readout of the planner while drawing a road or track. */
+/** What the thing in hand would do here: cost, opening date and effect, before a click commits to it. */
 export function PlanChip() {
-	const plan = useCityUi(x => x.plan);
-	const tool = useCityUi(x => x.tool);
-	const line = useCityUi(x => x.line);
-	if (tool === 'line' && line) {
+	const ui = useCityUi(x => x);
+	const client = useSim('telemetry');
+	const tel = client.telemetry;
+
+	if (ui.tool === 'road' || ui.tool === 'rail') {
+		if (!ui.plan) return null;
+		const p = ui.plan;
 		return (
-			<div className={s.planChip} role="status">
-				<span className={s.label}>Line {line.name}</span>
-				<span className={s.figure}>{line.stops.length} stops</span>
-				<span className={s.muted}>click stops in order</span>
+			<div className={g.planChip} data-bad={p.errors.length > 0} role="status">
+				<strong>{ui.tool === 'rail' ? 'Metro track' : 'Road'}</strong>
+				<span className={s.figure}>{p.length.toFixed(0)} m, {p.grades.map(x => GRADE_WORD[x] ?? x).join(' + ')}</span>
+				<span className={s.figure}>{money(p.cost)}</span>
+				{p.errors.length > 0 ? <span className={s.warn}>{p.errors[0]}</span> : p.warnings.length > 0 && <span className={s.caution}>{p.warnings[0]}</span>}
 			</div>
 		);
 	}
-	if (!plan || (tool !== 'road' && tool !== 'rail')) return null;
+	if (ui.tool !== 'service' && ui.tool !== 'housing') return null;
+	if (!tel || !ui.site) return null;
+
+	const housing = ui.tool === 'housing' ? HOUSING[ui.project] : null;
+	const kind = housing ? 'residential' : ui.service;
+	const spec = KIND_SPECS[kind];
+	const scale = kind === 'solar' ? ui.site.roofM2 / 1000 : 1;
+	const rating = spec.rating * scale;
+	const cost = housing ? housing.cost : spec.cost * scale;
+	const buildMonths = housing ? housing.buildMonths : spec.buildMonths;
+	const day = Math.floor(client.tick / 1440) + buildMonths;
+	const tooDear = cost > tel.economy.cash;
+
+	// Before → after on the figure this building is for, from the same year-ahead outlook the panels use.
+	const effects: React.ReactNode[] = [];
+	const utility = kind === 'solar' || kind === 'wind' || kind === 'gas' || kind === 'battery' ? 'power' : kind === 'waterworks' || kind === 'desalination' ? 'water' : null;
+	if (housing) {
+		const now = tel.summary?.population ?? 0;
+		effects.push(<span key="p">Room for <b>+{housing.people.toLocaleString('en-GB')}</b> people ({pct(housing.people / Math.max(1, now), 1)})</span>);
+		effects.push(<span key="u">Needs about {fig((housing.people * spec.kWhPerCapDay * 1.7 * powerFactor(9)) / 24_000)} MW and {fig((housing.people * spec.litresPerCapDay * waterFactor(3)) / 1e6)} ML a day at the peak</span>);
+	} else if (utility) {
+		const before = tel.outlook[utility];
+		const after = before.map(m => (m.day >= day ? { ...m, have: m.have + firmSupply(kind, rating) } : m));
+		const a = tightest(before.filter(m => m.day >= day)), b = tightest(after.filter(m => m.day >= day));
+		effects.push(<span key="e">Adds {effectText({ kind, rating, capacity: 0, homes: 0 })}</span>);
+		if (firmSupply(kind, rating) > 0 && isFinite(a.margin)) {
+			effects.push(<span key="m">Spare {utility === 'power' ? 'power' : 'water'} at the tightest: {pct(a.margin)} → <b className={b.margin < 0 ? s.warn : s.ok}>{pct(b.margin)}</b></span>);
+		} else if (kind === 'solar') effects.push(<span key="m">Cuts bills and emissions, but does nothing after dark</span>);
+	} else effects.push(<span key="e">{kind === 'school' ? 'Adds ' : ''}{effectText({ kind, rating, capacity: kind === 'school' ? 600 : 0, homes: 0 })}</span>);
+
+	const bad = !ui.site.ok ? ui.site.why : tooDear ? `Costs ${money(cost - tel.economy.cash)} more than the fund holds` : '';
 	return (
-		<div className={s.planChip} role="status">
-			<span className={s.label}>{tool === 'rail' ? 'Track' : 'Road'}</span>
-			<span className={s.figure}>{plan.length.toFixed(0)} m</span>
-			<span className={s.figure}>{money(plan.cost)}</span>
-			<span className={s.muted}>{plan.grades.map(g => GRADE_WORD[g] ?? g).join(' + ')}</span>
-			{plan.errors.length > 0 && <span className={s.warn}>{plan.errors[0]}</span>}
-			{plan.errors.length === 0 && plan.warnings.length > 0 && <span className={s.caution}>{plan.warnings[0]}</span>}
+		<div className={g.planChip} data-bad={!!bad} role="status">
+			<strong>{housing?.name ?? BUILDING_NAME[kind] ?? kind}</strong>
+			{bad ? <span className={s.warn}>{bad}</span> : (
+				<>
+					<span className={s.figure}>{money(cost)}</span>
+					<span>Opens {monthLabel(day)}</span>
+					{effects}
+				</>
+			)}
 		</div>
 	);
 }

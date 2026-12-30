@@ -103,6 +103,14 @@ export function pruneOrphanNodes(net: NetworkState): number[] {
 	return removed;
 }
 
+/** Width of the carriageway or track bed, metres. */
+export function segmentWidth(s: Segment): number {
+	if (s.kind === 'rail') return 4.5;
+	const lane = s.roadClass === 'highway' ? 3.6 : 3.2;
+	const lanes = s.oneWay ? s.lanes : s.lanes * 2;
+	return Math.max(4, lanes * lane + 1.5);
+}
+
 export function segmentFreeFlowMin(s: Segment): number {
 	const speed = s.kind === 'rail' ? RAIL.speedKmh : s.speedKmh;
 	return (s.length / 1000 / Math.max(5, speed)) * 60;
@@ -120,11 +128,11 @@ export function segmentCost(kind: SegmentKind, roadClass: RoadClass, lanes: numb
 	return spec.costPerMetre * (0.6 + 0.4 * lanes / spec.defaultLanes) * g * length;
 }
 
-export function segmentUpkeepDay(s: Segment): number {
+export function segmentUpkeepMonth(s: Segment): number {
 	const g = GRADE_SPECS[s.grade].upkeepMultiplier;
-	if (s.kind === 'rail') return RAIL.upkeepPerMetreDay * g * s.length;
+	if (s.kind === 'rail') return RAIL.upkeepPerMetreMonth * g * s.length;
 	const spec = ROAD_SPECS[s.roadClass];
-	return spec.upkeepPerMetreDay * (0.6 + 0.4 * s.lanes / spec.defaultLanes) * g * s.length;
+	return spec.upkeepPerMetreMonth * (0.6 + 0.4 * s.lanes / spec.defaultLanes) * g * s.length;
 }
 
 // ── Derived index ─────────────────────────────────────────────

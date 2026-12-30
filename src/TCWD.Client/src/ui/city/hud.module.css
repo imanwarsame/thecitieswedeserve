@@ -25,7 +25,6 @@
 	border: 1px solid var(--rule-fine);
 	border-radius: var(--cut-md);
 	backdrop-filter: blur(6px);
-	position: relative;
 }
 
 /* Registration ticks on primary sheets */
@@ -419,10 +418,11 @@
 
 .right {
 	position: absolute;
-	top: 72px;
+	top: 88px;
 	right: 12px;
-	width: 340px;
-	max-height: calc(100% - 136px); /* clear of the view controls at the bottom */
+	width: 360px;
+	z-index: 2;
+	max-height: calc(100% - 152px); /* clear of the view controls at the bottom */
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
@@ -677,7 +677,7 @@
 .frame {
 	position: absolute;
 	inset: 0;
-	border: 2px solid var(--redline-edge);
+	border: 3px solid var(--graphite);
 	pointer-events: none !important;
 }
 
@@ -685,7 +685,8 @@
 
 .toasts {
 	position: absolute;
-	top: 72px;
+	z-index: 4;
+	top: 152px;
 	left: 50%;
 	transform: translateX(-50%);
 	display: flex;

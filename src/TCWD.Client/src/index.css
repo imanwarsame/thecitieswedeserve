@@ -1,7 +1,7 @@
 /* Drafting-table tokens: see .interface-design/system.md */
 :root {
   --chipboard: #ece8e1;
-  --vellum: rgba(250, 248, 244, 0.9);
+  --vellum: rgba(250, 248, 244, 0.96);
   --vellum-raised: rgba(253, 252, 249, 0.96);
   --vellum-inset: rgba(236, 232, 225, 0.7);
   --kraft: #d9cfbf;
@@ -32,7 +32,7 @@
 
   --font-letter: 'Barlow', system-ui, sans-serif;
   --font-label: 'Barlow Semi Condensed', 'Barlow', sans-serif;
-  --font-figure: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+  --font-figure: 'Barlow', system-ui, sans-serif;
 
   --cut-sm: 2px;
   --cut-md: 3px;

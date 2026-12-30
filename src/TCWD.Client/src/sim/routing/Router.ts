@@ -22,7 +22,15 @@ export interface Access {
 	d: number; // metres from building to node
 }
 
-const TREE_CACHE = 320;
+const TREE_CACHE = 700;
+/** Walking times depend only on the street network, so these trees survive the hourly refresh. */
+const WALK_CACHE = 1200;
+
+/** Tree arrays are recycled: a day of trips builds tens of thousands of trees. */
+const spareCar: CarTree[] = [];
+const spareTransit: TransitTree[] = [];
+let scratchCar: CarTree | undefined;
+let scratchTransit: TransitTree | undefined;
 
 export class Router {
 	private carTrees = new Map<number, CarTree>();
@@ -49,18 +57,19 @@ export class Router {
 		this.access = access;
 	}
 
-	/** Drop cached trees (call when graph times change). */
+	/** Drop trees that depend on congestion and crowding (call when graph times change). */
 	invalidate(): void {
+		for (const t of this.carTrees.values()) if (spareCar.length < TREE_CACHE) spareCar.push(t);
+		for (const t of this.transitTrees.values()) if (spareTransit.length < TREE_CACHE) spareTransit.push(t);
 		this.carTrees.clear();
 		this.transitTrees.clear();
-		this.walkTrees.clear();
 	}
 
 	walkTree(node: number): TransitTree {
 		let t = this.walkTrees.get(node);
 		if (!t) {
 			t = this.transit.tree(node, BEHAVIOUR.maxWalkMin * BEHAVIOUR.walkWeight, true);
-			if (this.walkTrees.size >= TREE_CACHE) this.walkTrees.delete(this.walkTrees.keys().next().value!);
+			if (this.walkTrees.size >= WALK_CACHE) this.walkTrees.delete(this.walkTrees.keys().next().value!);
 			this.walkTrees.set(node, t);
 		}
 		return t;
@@ -85,8 +94,7 @@ export class Router {
 	carTree(node: number): CarTree {
 		let t = this.carTrees.get(node);
 		if (!t) {
-			t = this.roads.tree(node);
-			if (this.carTrees.size >= TREE_CACHE) this.carTrees.delete(this.carTrees.keys().next().value!);
+			t = this.roads.tree(node, undefined, evict(this.carTrees) ?? spareCar.pop());
 			this.carTrees.set(node, t);
 		}
 		return t;
@@ -95,11 +103,22 @@ export class Router {
 	transitTree(node: number): TransitTree {
 		let t = this.transitTrees.get(node);
 		if (!t) {
-			t = this.transit.tree(node);
-			if (this.transitTrees.size >= TREE_CACHE) this.transitTrees.delete(this.transitTrees.keys().next().value!);
+			t = this.transit.tree(node, undefined, false, evict(this.transitTrees) ?? spareTransit.pop());
 			this.transitTrees.set(node, t);
 		}
 		return t;
+	}
+
+	/**
+	 * Tree that is only guaranteed correct at `target`: for a single trip, stopping
+	 * there costs about half a full tree. Overwritten by the next call.
+	 */
+	private carTreeTo(node: number, target: number): CarTree {
+		return this.carTrees.get(node) ?? (scratchCar = this.roads.tree(node, undefined, scratchCar, target));
+	}
+
+	private transitTreeTo(node: number, target: number): TransitTree {
+		return this.transitTrees.get(node) ?? (scratchTransit = this.transit.tree(node, undefined, false, scratchTransit, target));
 	}
 
 	/**
@@ -115,7 +134,7 @@ export class Router {
 		const accessWalk = (oa.d + da.d) / BEHAVIOUR.walkSpeedMPerMin;
 		if (car) {
 			const t = this.carTree(oa.node).dist[da.node];
-			if (isFinite(t)) best = Math.min(best, carGen(t + accessWalk, this.carKmGuess(ob, db)));
+			if (isFinite(t)) best = Math.min(best, carGen(t + accessWalk, this.carKmGuess(ob, db), this.charge));
 		}
 		const tt = this.transitTree(oa.node);
 		const g = tt.gen[da.node];
@@ -138,7 +157,7 @@ export class Router {
 		const accessWalk = (oa.d + da.d) / BEHAVIOUR.walkSpeedMPerMin;
 		if (car && oa.node !== da.node) {
 			const t = this.carTree(oa.node).dist[da.node];
-			if (isFinite(t)) out.car = carGen(BEHAVIOUR.carAccessMin + t + BEHAVIOUR.carParkingMin + accessWalk, this.carKmGuess(ob, db));
+			if (isFinite(t)) out.car = carGen(BEHAVIOUR.carAccessMin + t + BEHAVIOUR.carParkingMin + accessWalk, this.carKmGuess(ob, db), this.charge);
 		}
 		const tt = this.transitTree(oa.node);
 		const g = tt.gen[da.node];
@@ -148,6 +167,10 @@ export class Router {
 			out.transitLines = [...new Set(edges.filter(e => this.transit.kind[e] === EK_RIDE).map(e => this.transit.line[e]))];
 		}
 		return out;
+	}
+
+	private get charge(): number {
+		return this.state.economy.policy.congestionCharge;
 	}
 
 	private carKmGuess(a: Building, b: Building): number {
@@ -195,7 +218,7 @@ export class Router {
 
 			// Car
 			if (car && oa.node !== da.node) {
-				const tree = this.carTree(oa.node);
+				const tree = this.carTreeTo(oa.node, da.node);
 				const t = tree.dist[da.node];
 				if (isFinite(t)) {
 					const edges = this.roads.treePath(tree, da.node)!;
@@ -203,14 +226,14 @@ export class Router {
 					for (const e of edges) km += this.roads.lengthM[e] / 1000;
 					const total = BEHAVIOUR.carAccessMin + t + BEHAVIOUR.carParkingMin + accessA + accessB;
 					opts.push({
-						mode: 'car', gen: carGen(total, km),
+						mode: 'car', gen: carGen(total, km, this.charge),
 						build: () => this.buildCarLegs(edges, ob, db, oa, da, now),
 					});
 				}
 			}
 
 			// Walk + transit (only counted as transit if it actually boards)
-			const tt = this.transitTree(oa.node);
+			const tt = this.transitTreeTo(oa.node, da.node);
 			const g = tt.gen[da.node];
 			if (isFinite(g) && tt.boards[da.node] > 0) {
 				const edges = this.transit.treeEdges(tt, da.node)!;
@@ -253,7 +276,7 @@ export class Router {
 		const oa = this.access.get(origin), da = this.access.get(dest);
 		const ob = st.buildings[origin], db = st.buildings[dest];
 		if (!oa || !da || !ob || !db || oa.node === da.node) return null;
-		const tree = this.carTree(oa.node);
+		const tree = this.carTreeTo(oa.node, da.node);
 		if (!isFinite(tree.dist[da.node])) return null;
 		const edges = this.roads.treePath(tree, da.node)!;
 		const { legs, bottleneck } = this.buildCarLegs(edges, ob, db, oa, da, now, true);
@@ -334,12 +357,21 @@ export class Router {
 	}
 }
 
+/** Oldest tree out when the cache is full; its arrays are reused for the next one. */
+function evict<T>(cache: Map<number, T>): T | undefined {
+	if (cache.size < TREE_CACHE) return undefined;
+	const k = cache.keys().next().value!;
+	const t = cache.get(k);
+	cache.delete(k);
+	return t;
+}
+
 export function walkMinutes(a: { x: number; z: number }, b: { x: number; z: number }): number {
 	return (Math.hypot(a.x - b.x, a.z - b.z) * BEHAVIOUR.walkDetour) / BEHAVIOUR.walkSpeedMPerMin;
 }
 
-export function carGen(minutes: number, km: number): number {
-	return minutes + (km * BEHAVIOUR.carCostPerKm + (BEHAVIOUR.carParkingCharge ?? 0)) / BEHAVIOUR.valueOfTimePerMin;
+export function carGen(minutes: number, km: number, congestionCharge = 0): number {
+	return minutes + (km * BEHAVIOUR.carCostPerKm + BEHAVIOUR.carParkingCharge + congestionCharge * BEHAVIOUR.chargePerception) / BEHAVIOUR.valueOfTimePerMin;
 }
 
 function walkLeg(nodes: number[], from: Vec2 | null, to: Vec2 | null, t0: number, t1: number): Leg {

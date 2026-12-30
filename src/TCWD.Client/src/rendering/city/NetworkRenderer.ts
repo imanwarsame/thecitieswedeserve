@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { segmentWidth } from '../../sim/network/Network';
 import type { NetNode, Segment, TransitLine } from '../../sim/state';
 import type { LinePattern } from '../../sim/transit/lines';
 import type { FlowsMirror, NetworkMirror } from '../../sim/worker/protocol';
@@ -17,22 +18,26 @@ export type NetworkOverlay = 'none' | 'volume' | 'vc' | 'walk' | 'ridership';
 
 const LIFT = 0.12; // ribbon height above ground, avoids z-fighting with terrain
 
-export function segmentWidth(s: Segment): number {
-	if (s.kind === 'rail') return 4.5;
-	const lane = s.roadClass === 'highway' ? 3.6 : 3.2;
-	const lanes = s.oneWay ? s.lanes : s.lanes * 2;
-	return Math.max(4, lanes * lane + 1.5);
-}
 
 function surfaceY(n: NetNode, s: Segment): number {
 	if (s.grade === 'tunnel' && n.y < -0.5) return LIFT + 0.12; // trace drawn over the streets it runs under
 	return Math.max(0, n.y) + LIFT;
 }
 
+/** Dashes down the middle of a main street, clear of its junctions. */
+function centreLine(out: RibbonBuilder, ax: number, ay: number, az: number, bx: number, by: number, bz: number): void {
+	const len = Math.hypot(bx - ax, bz - az);
+	for (let d = 7; d + 3 < len - 7; d += 7) {
+		const t0 = d / len, t1 = (d + 3) / len;
+		out.quad(ax + (bx - ax) * t0, ay + (by - ay) * t0, az + (bz - az) * t0, ax + (bx - ax) * t1, ay + (by - ay) * t1, az + (bz - az) * t1, 0.22, C3.marking);
+	}
+}
+
 export class NetworkRenderer {
 	readonly group = new THREE.Group();
 	readonly overlayScene: THREE.Scene;
 	private roads: THREE.Mesh;
+	private pavements: THREE.Mesh;
 	private tunnels: THREE.Mesh;
 	private structures: THREE.Mesh;
 	private lineBands: THREE.Mesh;
@@ -57,12 +62,13 @@ export class NetworkRenderer {
 		this.overlayScene = overlayScene;
 		const vc = (opts: THREE.MeshStandardMaterialParameters = {}) =>
 			new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide, fog: false, ...opts });
-		// A constant emissive lift keeps the network reading as pale chipboard at any time of day.
-		this.roads = new THREE.Mesh(new THREE.BufferGeometry(), vc({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, emissive: new THREE.Color('#6e6a64') }));
+		this.roads = new THREE.Mesh(new THREE.BufferGeometry(), vc({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+		this.pavements = new THREE.Mesh(new THREE.BufferGeometry(), vc({ polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+		this.pavements.receiveShadow = true;
 		this.roads.receiveShadow = true;
 		this.tunnels = new THREE.Mesh(new THREE.BufferGeometry(), vc({ transparent: true, opacity: 0.6, depthWrite: false }));
 		this.tunnels.renderOrder = 2;
-		this.structures = new THREE.Mesh(new THREE.BufferGeometry(), vc({ emissive: new THREE.Color('#4a4743') }));
+		this.structures = new THREE.Mesh(new THREE.BufferGeometry(), vc());
 		this.structures.castShadow = true;
 		this.structures.receiveShadow = true;
 		this.lineBands = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
@@ -85,7 +91,7 @@ export class NetworkRenderer {
 		this.underLayer.name = 'underground';
 		this.underLayer.add(this.underTunnels, this.underStops, this.underLines);
 		this.underLayer.visible = false;
-		this.group.add(this.roads, this.tunnels, this.structures, this.lineBands, this.stops, this.underLayer);
+		this.group.add(this.pavements, this.roads, this.tunnels, this.structures, this.lineBands, this.stops, this.underLayer);
 		parent.add(this.group);
 		overlayScene.add(this.heat, this.preview);
 	}
@@ -146,7 +152,7 @@ export class NetworkRenderer {
 		const net = this.net;
 		if (!net) return;
 		const nodes = net.nodes;
-		const road = new RibbonBuilder(), tun = new RibbonBuilder(), str = new RibbonBuilder();
+		const road = new RibbonBuilder(), pave = new RibbonBuilder(), tun = new RibbonBuilder(), str = new RibbonBuilder();
 		const degreeWidth = new Map<number, { w: number; y: number; c: THREE.Color }>();
 		for (const s of net.segments) {
 			if (!s) continue;
@@ -163,6 +169,10 @@ export class NetworkRenderer {
 				continue;
 			}
 			road.quad(a.x, ya, a.z, b.x, yb, b.z, w, color);
+			if (s.kind === 'road' && s.grade === 'ground') {
+				if (s.roadClass !== 'highway') pave.quad(a.x, ya - 0.05, a.z, b.x, yb - 0.05, b.z, w + 4.4, C3.pavement);
+				if (s.roadClass !== 'local') centreLine(road, a.x, ya + 0.02, a.z, b.x, yb + 0.02, b.z);
+			}
 			if (s.kind === 'rail') {
 				// sleepers suggestion: two dark rails
 				road.quad(a.x, ya + 0.03, a.z, b.x, yb + 0.03, b.z, 0.25, C3.stopBus, 0.75);
@@ -185,6 +195,7 @@ export class NetworkRenderer {
 			}
 			for (const id of [s.a, s.b]) {
 				const n = nodes[id]!;
+				if (s.kind === 'road' && s.grade === 'ground' && s.roadClass !== 'highway') pave.disc(n.x, surfaceY(n, s) - 0.045, n.z, w / 2 + 2.2, C3.pavement, 10);
 				const prev = degreeWidth.get(id);
 				const y = surfaceY(n, s);
 				if (!prev || w > prev.w) degreeWidth.set(id, { w, y, c: color });
@@ -197,6 +208,7 @@ export class NetworkRenderer {
 			road.disc(n.x, j.y + 0.005, n.z, j.w / 2, j.c, 12);
 		}
 		swapGeometry(this.roads, road.build());
+		swapGeometry(this.pavements, pave.build());
 		swapGeometry(this.tunnels, tun.build());
 		swapGeometry(this.underTunnels, this.underground ? this.buildUnderTunnels() : new THREE.BufferGeometry());
 		swapGeometry(this.structures, str.build());
@@ -381,7 +393,7 @@ export class NetworkRenderer {
 	}
 
 	dispose(): void {
-		for (const m of [this.roads, this.tunnels, this.structures, this.lineBands, this.stops, this.heat, this.preview]) {
+		for (const m of [this.roads, this.pavements, this.tunnels, this.structures, this.lineBands, this.stops, this.heat, this.preview]) {
 			m.geometry.dispose();
 			(m.material as THREE.Material).dispose();
 			m.removeFromParent();

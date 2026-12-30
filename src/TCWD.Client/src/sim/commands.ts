@@ -1,12 +1,15 @@
 import type { Simulation } from './Simulation';
-import type { BudgetCategory, BuildingKind, RoadClass, TaxSector, TransitMode, Vec2, ZoneType } from './core/types';
+import type { BudgetCategory, BuildingKind, HousingProject, RoadClass, TaxKind, TransitMode, TransportPolicy, Vec2, ZoneType } from './core/types';
 import type { PathRequest } from './network/planner';
 import { planPath, applyPlan } from './network/planner';
 import { removeSegment, pruneOrphanNodes, splitSegment, segmentCost, addNode } from './network/Network';
 import { chargeConstruction, takeLoan, repayLoan } from './economy/economy';
 import { addBuilding, capacityFor, demolishBuilding } from './land/growth';
 import { createImpact, measureBefore } from './telemetry/telemetry';
-import { DEPOT_COST, ECONOMY, GRADE_SPECS, KIND_SPECS, ROAD_SPECS, TRANSIT_SPECS } from './config';
+import { DEPOT_COST, ECONOMY, GRADE_SPECS, HOUSING, KIND_SPECS, POLICY, POWER, ROAD_SPECS, TAXES, TRANSIT_SPECS } from './config';
+import { MINUTES_PER_DAY } from './core/types';
+import { findSiteNear, solarRoofs, type Site } from './land/sites';
+import { buildingTitle } from './land/openings';
 
 /**
  * Player commands: the only way the outside world changes the simulation.
@@ -25,9 +28,11 @@ export type Command =
 	| { type: 'deleteLine'; line: number }
 	| { type: 'zone'; parcels: number[]; zone: ZoneType }
 	| { type: 'placeBuilding'; kind: BuildingKind; at: Vec2 }
-	| { type: 'placeHousing'; parcel: number; floors: number }
+	| { type: 'placeHousing'; project: HousingProject; at: Vec2 }
 	| { type: 'demolishBuilding'; building: number }
-	| { type: 'setTax'; sector: TaxSector; rate: number }
+	| { type: 'setTax'; tax: TaxKind; rate: number }
+	| { type: 'setPolicy'; policy: Partial<TransportPolicy> }
+	| { type: 'keepPlaying' }
 	| { type: 'setFunding'; category: BudgetCategory; level: number }
 	| { type: 'takeLoan'; amount: number }
 	| { type: 'repayLoan'; loan: number };
@@ -58,7 +63,7 @@ export function applyCommand(sim: Simulation, cmd: Command): CommandResult {
 			const grades = new Set(plan.segments.map(s => s.grade));
 			const what = cmd.req.kind === 'rail' ? 'Metro track' : `${cap(cmd.req.roadClass)} road`;
 			const label = grades.has('bridge') ? `${what} bridge` : grades.has('tunnel') ? `${what} tunnel` : grades.has('elevated') ? `Elevated ${what.toLowerCase()}` : what;
-			const impactId = createImpact(sim, label, pending, [], { kind: cmd.req.kind === 'rail' ? 'track' : 'road', segs: created });
+			const impactId = createImpact(sim, label, pending, [], { kind: cmd.req.kind === 'rail' ? 'track' : 'road', segs: created }, { cost: plan.cost });
 			return { ok: true, cost: plan.cost, created, impactId };
 		}
 		case 'demolishSegment': {
@@ -76,7 +81,7 @@ export function applyCommand(sim: Simulation, cmd: Command): CommandResult {
 			const lanes = Math.min(ROAD_SPECS[cls].maxLanes, Math.max(1, cmd.lanes ?? (cmd.roadClass ? ROAD_SPECS[cls].defaultLanes : s.lanes)));
 			const before = segmentCost('road', s.roadClass, s.lanes, s.grade, s.length);
 			const after = segmentCost('road', cls, lanes, s.grade, s.length);
-			const cost = Math.max(0, Math.round((after - before) * 0.8)) + (cmd.busLane && !s.busLane ? Math.round(s.length * 15) : 0);
+			const cost = Math.max(0, Math.round((after - before) * 0.8)) + (cmd.busLane && !s.busLane ? Math.round(s.length * 400) : 0);
 			if (!chargeConstruction(st, cost)) return fail(`Insufficient funds (needs ${fmt(cost)}).`);
 			s.roadClass = cls;
 			s.lanes = lanes;
@@ -117,7 +122,7 @@ export function applyCommand(sim: Simulation, cmd: Command): CommandResult {
 			n.stop = cmd.mode;
 			n.stopName = cmd.name || nextStopName(sim, cmd.mode);
 			st.network.version++;
-			const impactId = createImpact(sim, `${cmd.mode === 'bus' ? 'Bus stop' : 'Metro station'} ${n.stopName}`, pending, [], { kind: 'stop', node: nodeId });
+			const impactId = createImpact(sim, `${cmd.mode === 'bus' ? 'Bus stop' : 'Metro station'} ${n.stopName}`, pending, [], { kind: 'stop', node: nodeId }, { cost: spec.stopCost });
 			return { ok: true, cost: spec.stopCost, created: [nodeId], impactId };
 		}
 		case 'removeStop': {
@@ -154,7 +159,7 @@ export function applyCommand(sim: Simulation, cmd: Command): CommandResult {
 			sim.markLinesDirty();
 			sim.ensureDerived();
 			const p = sim.patterns.get(id);
-			const impactId = createImpact(sim, `${cmd.mode === 'bus' ? 'Bus' : 'Metro'} line ${cmd.name}`, pending, [id], { kind: 'line' });
+			const impactId = createImpact(sim, `${cmd.mode === 'bus' ? 'Bus' : 'Metro'} line ${cmd.name}`, pending, [id], { kind: 'line' }, { cost });
 			return { ok: true, cost, created: [id], impactId, error: p && !p.valid ? p.errors[0] : undefined };
 		}
 		case 'editLine': {
@@ -184,71 +189,170 @@ export function applyCommand(sim: Simulation, cmd: Command): CommandResult {
 				if (cmd.zone !== 'none' && !sim.parcelZonable[pid]) continue;
 				const bid = st.parcelBuilding[pid];
 				const b = bid >= 0 ? st.buildings[bid] : null;
-				if (b && b.origin !== 'grown') continue; // can't rezone under placed/baseline buildings
+				if (b ? b.origin !== 'grown' : cmd.zone !== 'none' && !sim.isFree(pid)) continue; // only open land and what grew on it
 				st.zones[pid] = cmd.zone;
 				changed++;
 			}
 			sim.parcelsVersion++;
-			return changed ? { ok: true } : fail(cmd.zone === 'none' ? 'Nothing to dezone.' : 'Zone next to a local, collector or arterial road.');
+			return changed ? { ok: true } : fail(cmd.zone === 'none' ? 'Nothing to dezone.' : 'No open land to zone here. Look for the green parcels beside a street, or demolish something first.');
 		}
 		case 'placeBuilding': {
 			const spec = KIND_SPECS[cmd.kind];
-			const parcel = sim.world.nearestParcel(cmd.at, 30);
-			if (parcel >= 0 && st.world.parcels[parcel].water && cmd.kind !== 'wind') return fail('Cannot build on water.');
-			if (parcel >= 0 && st.parcelBuilding[parcel] >= 0) return fail('Parcel is occupied.');
+			if (cmd.kind === 'solar') return placeSolar(sim, cmd.at);
+			if (spec.cost <= 0) return fail('The city cannot build that itself.');
+			const site = siteFor(sim, cmd.kind, cmd.at);
+			if (typeof site === 'string') return fail(site);
 			if (st.economy.cash < spec.cost) return fail(`Insufficient funds (needs ${fmt(spec.cost)}).`);
-			const p = parcel >= 0 ? st.world.parcels[parcel] : null;
-			const pending = measureBefore(sim, p ? { x: p.x, z: p.z } : cmd.at);
+			const pending = measureBefore(sim, site);
 			chargeConstruction(st, spec.cost);
 			const b = addBuilding(sim, {
-				kind: cmd.kind, origin: 'placed', ref: '',
-				x: p ? p.x : cmd.at.x, z: p ? p.z : cmd.at.z, parcel,
-				footprint: p ? p.area : 200, level: 1, capacity: capacityFor(cmd.kind, 1, p ? p.area : 200),
+				kind: cmd.kind, origin: 'placed', ref: '', x: site.x, z: site.z, parcel: site.parcels[0], parcels: site.parcels,
+				footprint: site.area, level: 1, capacity: capacityFor(cmd.kind, 1, site.area),
+				rating: spec.rating, openAt: st.tick + spec.buildMonths * MINUTES_PER_DAY,
 			});
-			if (parcel >= 0) st.zones[parcel] = 'none';
+			for (const id of site.parcels) st.zones[id] = 'none';
 			sim.ensureDerived();
-			const impactId = cmd.kind === 'school' || cmd.kind === 'leisure' || cmd.kind === 'park' ? createImpact(sim, cap(cmd.kind), pending, [], { kind: 'service', building: b.id }) : undefined;
+			const target = POWER_KINDS.has(cmd.kind) ? 'power' as const : WATER_KINDS.has(cmd.kind) ? 'water' as const : 'service' as const;
+			const impactId = createImpact(sim, buildingTitle(b), pending, [], { kind: target, building: b.id }, { cost: spec.cost, opensAt: b.openAt });
 			return { ok: true, cost: spec.cost, created: [b.id], impactId };
 		}
 		case 'placeHousing': {
-			const p = st.world.parcels[cmd.parcel];
-			if (!p || p.water) return fail('Cannot build here.');
-			const existing = st.parcelBuilding[cmd.parcel];
-			const cost = 6_000 * cmd.floors;
-			if (existing >= 0) {
-				const b = st.buildings[existing]!;
-				if (b.kind !== 'residential') return fail('Parcel is occupied.');
-				if (!chargeConstruction(st, cost)) return fail('Insufficient funds.');
-				b.level = Math.max(1, cmd.floors);
-				b.capacity = capacityFor('residential', b.level, b.footprint);
-				sim.markBuildingsDirty();
-				return { ok: true, cost, created: [b.id] };
-			}
-			if (!chargeConstruction(st, cost)) return fail('Insufficient funds.');
+			const h = HOUSING[cmd.project];
+			if (!h) return fail('Unknown housing project.');
+			const site = findSiteNear(st.world.parcels, sim.world.parcelsWithin(cmd.at, 60), id => sim.isFree(id) && !!sim.parcelZonable[id], cmd.at, h.siteM2);
+			if (!site) return fail(noRoom(h.siteM2));
+			if (st.economy.cash < h.cost) return fail(`Insufficient funds (needs ${fmt(h.cost)}).`);
+			const pending = measureBefore(sim, site);
+			chargeConstruction(st, h.cost);
 			const b = addBuilding(sim, {
-				kind: 'residential', origin: 'placed', ref: `housing-cell:${cmd.parcel}`, x: p.x, z: p.z, parcel: cmd.parcel,
-				footprint: p.area, level: Math.max(1, cmd.floors), capacity: capacityFor('residential', Math.max(1, cmd.floors), p.area),
+				kind: 'residential', origin: 'placed', ref: '', x: site.x, z: site.z, parcel: site.parcels[0], parcels: site.parcels,
+				footprint: site.area, level: Math.min(KIND_SPECS.residential.maxLevel, Math.ceil(h.floors / 2)), capacity: h.people,
+				homes: h.homes, floors: h.floors, openAt: st.tick + h.buildMonths * MINUTES_PER_DAY,
 			});
-			return { ok: true, cost, created: [b.id] };
+			for (const id of site.parcels) st.zones[id] = 'none';
+			sim.ensureDerived();
+			const impactId = createImpact(sim, h.name, pending, [], { kind: 'housing', building: b.id }, { cost: h.cost, opensAt: b.openAt });
+			return { ok: true, cost: h.cost, created: [b.id], impactId };
 		}
 		case 'demolishBuilding': {
-			if (!st.buildings[cmd.building]) return fail('Building not found.');
+			const b = st.buildings[cmd.building];
+			if (!b) return fail('Building not found.');
+			if (b.kind === 'substation' || b.kind === 'pumpStation') {
+				if ((sim.byKind.get(b.kind) ?? []).length <= 1 && b.openAt <= st.tick) return fail('This is the only one left: the city cannot run without it.');
+			}
+			// Buying out owners: real buildings cost their market value, the city's own cost only the wrecking.
+			const cost = b.origin === 'placed' || b.rating > 0 ? Math.round(b.footprint * 150) : Math.round(b.footprint * Math.max(1, b.level) * 1_500);
+			if (!chargeConstruction(st, cost)) return fail(`Insufficient funds (buying it out costs ${fmt(cost)}).`);
+			// Shops under flats go with the building.
+			const under = b.ref ? st.buildings.filter(o => o && (o.ref === `${b.ref}:shops` || `${o.ref}:shops` === b.ref)).map(o => o!.id) : [];
 			demolishBuilding(sim, cmd.building);
+			for (const id of under) demolishBuilding(sim, id);
+			return { ok: true, cost };
+		}
+		case 'setTax': {
+			const t = TAXES[cmd.tax];
+			const from = st.economy.taxRates[cmd.tax];
+			const to = Math.max(t.min, Math.min(t.max, cmd.rate));
+			if (Math.abs(to - from) < 1e-9) return { ok: true };
+			const show = (v: number) => `${(v * 100).toFixed(cmd.tax === 'income' ? 1 : 2)}%`;
+			policyReport(sim, `tax:${cmd.tax}`, t.name, show(from), show(to), () => { st.economy.taxRates[cmd.tax] = to; });
 			return { ok: true };
 		}
-		case 'setTax':
-			st.economy.taxRates[cmd.sector] = Math.max(ECONOMY.minTax, Math.min(ECONOMY.maxTax, cmd.rate));
+		case 'setPolicy': {
+			const p = st.economy.policy;
+			if (cmd.policy.congestionCharge !== undefined) {
+				const to = Math.max(0, Math.min(POLICY.maxCongestionCharge, cmd.policy.congestionCharge));
+				if (to !== p.congestionCharge) policyReport(sim, 'charge', 'Congestion charge', `€${p.congestionCharge}`, `€${to}`, () => { p.congestionCharge = to; });
+			}
+			if (cmd.policy.fareFactor !== undefined) {
+				const to = Math.max(0, Math.min(POLICY.maxFareFactor, cmd.policy.fareFactor));
+				if (to !== p.fareFactor) policyReport(sim, 'fares', 'Fares', `${Math.round(p.fareFactor * 100)}%`, `${Math.round(to * 100)}%`, () => { p.fareFactor = to; });
+			}
+			sim.transit.refresh(sim.patterns, st.flows, p.fareFactor);
+			sim.router.invalidate();
+			return { ok: true };
+		}
+		case 'keepPlaying':
+			st.game.mode = 'sandbox';
 			return { ok: true };
 		case 'setFunding':
 			st.economy.funding[cmd.category] = Math.max(0.5, Math.min(1.5, cmd.level));
-			st.economy.daysNegative = 0;
 			if (cmd.category === 'transit') sim.markLinesDirty();
 			return { ok: true };
 		case 'takeLoan':
-			return takeLoan(st, cmd.amount) ? { ok: true } : fail(`At most ${ECONOMY.maxLoans} loans.`);
+			return takeLoan(st, cmd.amount) ? { ok: true } : fail(`The bank allows at most ${ECONOMY.maxLoans} loans at a time.`);
 		case 'repayLoan':
 			return repayLoan(st, cmd.loan) ? { ok: true } : fail('Not enough cash to repay this loan.');
 	}
+}
+
+const POWER_KINDS: ReadonlySet<BuildingKind> = new Set(['solar', 'wind', 'gas', 'battery', 'substation']);
+const WATER_KINDS: ReadonlySet<BuildingKind> = new Set(['waterworks', 'desalination', 'waterTower', 'pumpStation']);
+
+function noRoom(m2: number): string {
+	return `Not enough open land here: it needs about ${m2.toLocaleString('en-GB')} m² together. Try a green area on the map, or demolish something first.`;
+}
+
+/** Turbines may stand in the harbour, but not in each other's wind. */
+export const TURBINE_SPACING_M = 120;
+
+/** Where a building ordered at `at` would stand, or why it can't. */
+function siteFor(sim: Simulation, kind: BuildingKind, at: Vec2): Site | string {
+	const st = sim.state;
+	const m2 = KIND_SPECS[kind].siteM2;
+	if (kind === 'wind') {
+		if (st.buildings.some(b => b && b.kind === 'wind' && Math.hypot(b.x - at.x, b.z - at.z) < TURBINE_SPACING_M)) return `Turbines need ${TURBINE_SPACING_M} m between them.`;
+		const id = sim.world.nearestParcel(at, 20);
+		const p = id >= 0 ? st.world.parcels[id] : null;
+		if (p?.water && st.parcelBuilding[id] < 0) return { parcels: [id], x: p.x, z: p.z, area: p.area };
+	}
+	const site = findSiteNear(st.world.parcels, sim.world.parcelsWithin(at, 60), id => sim.isFree(id), at, m2);
+	return site ?? noRoom(m2);
+}
+
+function placeSolar(sim: Simulation, at: Vec2): CommandResult {
+	const st = sim.state;
+	const spec = KIND_SPECS.solar;
+	const roofs = solarRoofs(st.buildings, sim.buildingsNear(at, POWER.solarRadiusM).map(b => b.id), at, POWER.solarRadiusM, st.tick);
+	if (roofs.roofM2 < 500) return fail('No roofs without panels here. Click among buildings.');
+	const cost = Math.round((spec.cost * roofs.roofM2) / 1000);
+	if (st.economy.cash < cost) return fail(`Insufficient funds (needs ${fmt(cost)}).`);
+	const pending = measureBefore(sim, at);
+	chargeConstruction(st, cost);
+	const b = addBuilding(sim, {
+		kind: 'solar', origin: 'placed', ref: '', x: at.x, z: at.z, parcel: -1, footprint: roofs.roofM2, level: 1, capacity: 0,
+		rating: (spec.rating * roofs.roofM2) / 1000, openAt: st.tick + spec.buildMonths * MINUTES_PER_DAY,
+	});
+	sim.ensureDerived();
+	const impactId = createImpact(sim, 'Rooftop solar', pending, [], { kind: 'power', building: b.id }, { cost, opensAt: b.openAt });
+	return { ok: true, cost, created: [b.id], impactId };
+}
+
+/**
+ * Change a rate and file a before/after report. Dragging a slider sends many
+ * small steps: while the last report on the same rate is fresh, it is extended
+ * instead of adding another.
+ */
+function policyReport(sim: Simulation, key: string, name: string, from: string, to: string, change: () => void): void {
+	const st = sim.state;
+	const last = st.telemetry.impacts[st.telemetry.impacts.length - 1];
+	if (last && last.policyKey === key && st.tick - last.createdAt < 360) {
+		change();
+		last.label = `${name} ${last.policyFrom} → ${to}`;
+		if (last.policyFrom === to) st.telemetry.impacts.pop(); // back where it started
+		return;
+	}
+	const pending = measureBefore(sim, centreOfCity(sim));
+	change();
+	createImpact(sim, `${name} ${from} → ${to}`, pending, [], { kind: 'policy' });
+	const r = st.telemetry.impacts[st.telemetry.impacts.length - 1];
+	r.policyKey = key;
+	r.policyFrom = from;
+}
+
+function centreOfCity(sim: Simulation): Vec2 {
+	const b = sim.state.world.bounds;
+	return { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 };
 }
 
 function nextStopName(sim: Simulation, mode: TransitMode): string {
@@ -271,6 +375,6 @@ function cap(s: string): string {
 }
 
 function fmt(v: number): string {
-	return `¤${Math.round(v).toLocaleString('en-GB')}`;
+	return `€${Math.round(v).toLocaleString('en-GB')}`;
 }
 

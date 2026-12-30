@@ -2,7 +2,9 @@ import type { FlowState, NetworkState } from '../state';
 import type { NetworkIndex } from '../network/Network';
 import { segmentCapacity, segmentFreeFlowMin } from '../network/Network';
 import { BEHAVIOUR, conditionSpeedFactor } from '../config';
-import { MinHeap } from '../core/MinHeap';
+import { NodeHeap } from '../core/NodeHeap';
+
+const heap = new NodeHeap(); // one search at a time
 
 /**
  * Directed car graph in CSR form, rebuilt when the network version changes.
@@ -93,20 +95,25 @@ export class RoadGraph {
 		return s.busLane ? this.t0[e] / conditionSpeedFactor(s.condition) + this.nodeDelay[this.to[e]] : this.time[e];
 	}
 
-	/** One-to-all Dijkstra on current times. Returns dist and predecessor edge per node. */
-	tree(origin: number, maxMin = BEHAVIOUR.maxTripGenMin): CarTree {
-		const dist = new Float64Array(this.nodeCount).fill(Infinity);
-		const prevEdge = new Int32Array(this.nodeCount).fill(-1);
-		const heap = new MinHeap<number>();
+	/** One-to-all Dijkstra on current times. Returns dist and predecessor edge per node. `reuse` recycles an old tree's arrays; `target` stops once that node is settled. */
+	tree(origin: number, maxMin = BEHAVIOUR.maxTripGenMin, reuse?: CarTree, target = -1): CarTree {
+		const out = reuse && reuse.dist.length === this.nodeCount ? reuse : { origin, dist: new Float64Array(this.nodeCount), prevEdge: new Int32Array(this.nodeCount) };
+		out.origin = origin;
+		const { dist, prevEdge } = out;
+		const { offsets, to, time } = this;
+		dist.fill(Infinity);
+		prevEdge.fill(-1);
+		heap.clear();
 		dist[origin] = 0;
 		heap.push(0, origin);
 		while (heap.size) {
-			const { priority: d, value: u } = heap.pop()!;
+			const u = heap.pop();
+			const d = heap.priority;
 			if (d > dist[u]) continue;
-			if (d > maxMin) break;
-			for (let e = this.offsets[u]; e < this.offsets[u + 1]; e++) {
-				const v = this.to[e];
-				const nd = d + this.time[e];
+			if (d > maxMin || u === target) break;
+			for (let e = offsets[u], end = offsets[u + 1]; e < end; e++) {
+				const v = to[e];
+				const nd = d + time[e];
 				if (nd < dist[v]) {
 					dist[v] = nd;
 					prevEdge[v] = e;
@@ -114,7 +121,7 @@ export class RoadGraph {
 				}
 			}
 		}
-		return { origin, dist, prevEdge };
+		return out;
 	}
 
 	/** Point-to-point shortest path by a custom edge cost (used for bus line paths). */
@@ -122,11 +129,12 @@ export class RoadGraph {
 		if (from === to) return [];
 		const dist = new Float64Array(this.nodeCount).fill(Infinity);
 		const prevEdge = new Int32Array(this.nodeCount).fill(-1);
-		const heap = new MinHeap<number>();
+		heap.clear();
 		dist[from] = 0;
 		heap.push(0, from);
 		while (heap.size) {
-			const { priority: d, value: u } = heap.pop()!;
+			const u = heap.pop();
+			const d = heap.priority;
 			if (u === to) break;
 			if (d > dist[u]) continue;
 			for (let e = this.offsets[u]; e < this.offsets[u + 1]; e++) {

@@ -10,6 +10,8 @@ import { SPEEDS, type SpeedName } from '../config';
 import { NetworkIndex } from '../network/Network';
 import { WorldIndex } from '../world';
 import { CityStore } from '../../persistence/CityStore';
+import { loadCityFile } from '../../city/cityFile';
+import { parcelCover } from '../../city/worldImport';
 
 /**
  * Main-thread handle on the simulation worker.
@@ -45,7 +47,7 @@ export class SimClient {
 	netIndex: NetworkIndex | null = null;
 	lines: LinesMirror = { version: -1, lines: [], patterns: [] };
 	patterns = new Map<number, LinePattern>();
-	buildings: BuildingsMirror = { version: -1, buildings: [], access: [] };
+	buildings: BuildingsMirror = { version: -1, buildings: [], access: [], powerDistrict: new Int32Array(0), waterDistrict: new Int32Array(0) };
 	parcels: ParcelsMirror | null = null;
 	flows: FlowsMirror | null = null;
 	telemetry: TelemetryMirror | null = null;
@@ -77,6 +79,8 @@ export class SimClient {
 	static async load(cityId: string): Promise<SimClient> {
 		const saved = await CityStore.load(cityId);
 		if (!saved) throw new Error('City not found in local storage.');
+		// Cities saved before land occupancy existed learn what already stands on each parcel.
+		saved.state.world.cover ??= parcelCover(await loadCityFile(), saved.state.world.parcels);
 		const c = new SimClient(cityId);
 		c.world = new WorldIndex(saved.state.world);
 		c.seq = Math.max(saved.state.lastCommandSeq, ...saved.changes.map(ch => ch.seq), 0);
