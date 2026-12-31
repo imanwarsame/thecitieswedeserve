@@ -63,6 +63,7 @@ export function Intro() {
 					<div><dt>Keep people with you</dt><dd>Set taxes, fares and budgets. Approval must be {TERM.winApproval}% or more in {monthLabel(TERM.months)}.</dd></div>
 				</dl>
 				<button type="button" className={g.goBtn} autoFocus onClick={() => { cityUi.set({ intro: false }); client.setSpeed('normal'); }}>Start in {monthLabel(0)}</button>
+				<p className={g.quiet}>{client.storageOk ? 'No sign-up. Your city saves itself in this browser, so you can come back to it on this device.' : "This browser won't let the game save, so your city lasts until you close this tab. Open the link in your normal browser to keep it."}</p>
 			</div>
 		</div>
 	);
@@ -71,7 +72,7 @@ export function Intro() {
 /** Election night, or the day it ended early. */
 export function TermResult() {
 	const client = useSim('telemetry');
-	const { view, close } = useCity();
+	const { view, restart } = useCity();
 	const tel = client.telemetry;
 	const game = tel?.game;
 	const over = !!game && game.mode === 'term' && !!game.result;
@@ -96,7 +97,26 @@ export function TermResult() {
 				</table>
 				<div className={g.btnRow}>
 					<button type="button" className={g.goBtn} onClick={() => { void view.send({ type: 'keepPlaying' }).then(() => client.setSpeed('normal')); }}>Keep playing without elections</button>
-					<button type="button" className={s.btn} onClick={close}>Save and close</button>
+					<button type="button" className={s.btn} onClick={restart}>Run for office again</button>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+/** Starting over replaces the only saved city, so ask first. */
+export function ConfirmNew() {
+	const { client, restart } = useCity();
+	const show = useCityUi(x => x.confirmNew);
+	if (!show) return null;
+	return (
+		<div className={g.scrim}>
+			<div className={g.modal} role="alertdialog" aria-label="Start a new city">
+				<h1>Start a new city?</h1>
+				<p className={g.lead}>This replaces your {client.name} of {monthLabel(Math.floor(client.simTime() / 1440))}. You can't get it back.</p>
+				<div className={g.btnRow}>
+					<button type="button" className={g.goBtn} autoFocus onClick={() => cityUi.set({ confirmNew: false })}>Keep playing</button>
+					<button type="button" className={`${s.btn} ${s.btnDanger}`} onClick={restart}>Start a new city</button>
 				</div>
 			</div>
 		</div>

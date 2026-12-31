@@ -5,7 +5,8 @@ import type { CityView } from '../../city/CityView';
 export interface CitySession {
 	client: SimClient;
 	view: CityView;
-	close: () => void;
+	/** Give up this city and start a new one. */
+	restart: () => void;
 }
 
 export const CityContext = createContext<CitySession | null>(null);

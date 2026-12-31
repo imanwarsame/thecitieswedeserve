@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Pause, Play, FastForward, ChevronsRight, Save, LogOut, Layers, Coins, Users, ThumbsUp, Zap, Droplets, TramFront, ClipboardCheck } from 'lucide-react';
+import { Pause, Play, FastForward, ChevronsRight, RotateCcw, Layers, Coins, Users, ThumbsUp, Zap, Droplets, TramFront, ClipboardCheck } from 'lucide-react';
 import { SPEEDS as RATES, TERM, type SpeedName } from '../../sim/config';
 import { monthName } from '../../sim/calendar';
 import { tightest } from '../../sim/utilities/utilities';
-import { useCity, useSim, useTicker } from './CityContext';
+import { useSim, useTicker } from './CityContext';
 import { cityUi, useCityUi, type PanelId } from '../../city/store';
 import { clock, fig, int, money, pct, signed } from './format';
 import { Meter } from './charts';
@@ -54,7 +54,6 @@ function Kpi({ id, icon: Icon, label, value, tone, sub, subTone, meter }: {
 
 /** The bar across the top: date and speed, then the figures the game is about. */
 export function TitleBlock() {
-	const { close } = useCity();
 	const client = useSim('frame', 'telemetry');
 	useTicker(250);
 	const panel = useCityUi(x => x.panel);
@@ -113,8 +112,7 @@ export function TitleBlock() {
 			<div className={g.barTools}>
 				<button type="button" className={g.barBtn} aria-pressed={panel === 'impacts'} onClick={() => toggle('impacts')}><ClipboardCheck size={16} />Results</button>
 				<button type="button" className={g.barBtn} aria-pressed={panel === 'layers'} onClick={() => toggle('layers')}><Layers size={16} />Map</button>
-				<button type="button" className={g.barBtn} title="Save now" aria-label="Save now" onClick={() => { void client.saveNow().then(() => cityUi.toast('Saved to this browser.', 'ok')); }}><Save size={16} /></button>
-				<button type="button" className={g.barBtn} title="Save and close" aria-label="Save and close" onClick={close}><LogOut size={16} /></button>
+				<button type="button" className={g.barBtn} title="New city" aria-label="New city" onClick={() => cityUi.set({ confirmNew: true })}><RotateCcw size={16} /></button>
 			</div>
 		</header>
 	);

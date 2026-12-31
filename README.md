@@ -6,6 +6,10 @@ A city game on the real map of inner Copenhagen. You run the city for four years
 power, water, transport and services, set the taxes, and see what each decision does to the people who live there.
 Win the vote at the end to stay in office.
 
+Opening the link starts the game: no sign-up and nothing to choose. The city saves itself in the browser (IndexedDB)
+and opens again on the next visit. There is one city per device, open in one tab at a time, and it never leaves the
+device. **New city** in the top bar starts over.
+
 ## Play
 
 ```
@@ -45,6 +49,9 @@ npm test        # simulation tests
 npm run lint
 npm run build
 ```
+
+The server in `server/` sends the built game and fills in the address for link previews (`public/social.jpg` is the
+picture they show).
 
 Prices and rates are rounded, plausible values for a Danish city, not official figures. Street, building and rail data
 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).

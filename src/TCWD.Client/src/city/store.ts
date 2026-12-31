@@ -82,6 +82,8 @@ export interface CityUiState {
 	parcelLayer: ParcelLayer;
 	panel: PanelId;
 	toasts: Toast[];
+	/** Asking whether to give up this city for a new one. */
+	confirmNew: boolean;
 	showAgents: boolean;
 	/** X-ray view: the surface fades under a soil veil so tunnels and stations stand out. */
 	underground: boolean;
@@ -108,6 +110,7 @@ const initial: CityUiState = {
 	parcelLayer: 'none',
 	panel: 'none',
 	toasts: [],
+	confirmNew: false,
 	showAgents: true,
 	underground: false,
 };
