@@ -31,8 +31,6 @@ const errors = [];
 page.on('pageerror', e => errors.push(String(e)));
 page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
 await page.goto(url);
-await page.waitForSelector('text=Found city', { timeout: 120000 });
-await page.click('button:has-text("Found city")');
 await page.waitForSelector('[data-testid=project]', { timeout: 240000 });
 await page.waitForTimeout(2000);
 

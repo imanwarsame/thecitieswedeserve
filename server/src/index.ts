@@ -1,6 +1,8 @@
 import express from 'express';
 import http from 'http';
 import cors from 'cors';
+import compression from 'compression';
+import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { Server } from 'socket.io';
@@ -23,6 +25,7 @@ const io = new Server(httpServer, {
 
 const roomManager = new YjsRoomManager(io, store);
 
+app.use(compression()); // the map and the game are text: about a quarter of the size on the wire
 app.use(cors({ origin: CLIENT_URL }));
 app.use(express.json());
 
@@ -206,10 +209,29 @@ io.on('connection', (socket) => {
 // ---- Static file serving ----
 
 const clientDist = process.env.CLIENT_DIST ?? path.resolve(__dirname, 'client');
-app.use(express.static(clientDist));
-app.get('{*path}', (_req, res, next) => {
-  if (_req.path.startsWith('/api/')) return next();
-  res.sendFile(path.join(clientDist, 'index.html'));
+const indexFile = path.join(clientDist, 'index.html');
+let indexHtml: string | null = null;
+
+/** Link previews (LinkedIn and others) need absolute addresses, so fill in the one this was asked for on. */
+function sendIndex(req: express.Request, res: express.Response): void {
+  indexHtml ??= readFileSync(indexFile, 'utf8');
+  const host = req.get('host') ?? '';
+  const proto = req.get('x-forwarded-proto')?.split(',')[0] === 'https' ? 'https' : req.protocol;
+  const origin = /^[a-z0-9.-]+(:\d+)?$/i.test(host) ? `${proto}://${host}` : '';
+  res.set('Cache-Control', 'no-cache').type('html').send(indexHtml.replaceAll('__ORIGIN__', origin));
+}
+
+app.get(['/', '/index.html'], sendIndex);
+app.use(express.static(clientDist, {
+  index: false,
+  setHeaders: (res, file) => {
+    // Built files carry a hash in their name and never change.
+    if (file.includes(`${path.sep}assets${path.sep}`)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  },
+}));
+app.get('{*path}', (req, res, next) => {
+  if (req.path.startsWith('/api/')) return next();
+  sendIndex(req, res);
 });
 
 httpServer.listen(PORT, () => {

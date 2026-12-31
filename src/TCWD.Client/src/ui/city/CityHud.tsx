@@ -7,7 +7,7 @@ import { Panels } from './Panels';
 import { LayerLegend, ViewControls } from './Overlays';
 import { PlanChip } from './PlanChip';
 import { Toasts } from './Toasts';
-import { Intro, News, TermResult } from './GameOverlay';
+import { ConfirmNew, Intro, News, TermResult } from './GameOverlay';
 import s from './hud.module.css';
 
 export function CityHud() {
@@ -27,6 +27,7 @@ export function CityHud() {
 			<Toasts />
 			<Intro />
 			<TermResult />
+			<ConfirmNew />
 		</div>
 	);
 }

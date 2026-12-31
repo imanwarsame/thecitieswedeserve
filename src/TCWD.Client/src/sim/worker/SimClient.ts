@@ -54,6 +54,8 @@ export class SimClient {
 	trips = new Map<number, Trip>();
 	lastError = '';
 	ready = false;
+	/** False once the browser has refused to save (private windows, some in-app browsers). Play goes on. */
+	storageOk = true;
 	world: WorldIndex | null = null;
 
 	private constructor(cityId: string) {
@@ -222,7 +224,7 @@ export class SimClient {
 		const seq = ++this.seq;
 		const reqId = this.reqId++;
 		const result = new Promise<CommandResult>(resolve => this.waiting.set(reqId, v => resolve(v as CommandResult)));
-		await CityStore.appendChange({ cityId: this.cityId, seq, tick: this.tick, at: Date.now(), cmd });
+		try { await CityStore.appendChange({ cityId: this.cityId, seq, tick: this.tick, at: Date.now(), cmd }); } catch { this.storageOk = false; }
 		this.post({ type: 'command', seq, cmd, reqId });
 		const r = await result;
 		this.queueSave();
@@ -244,11 +246,20 @@ export class SimClient {
 
 	private startAutosave(): void {
 		this.autosaveTimer = setInterval(() => { void this.saveNow(); }, AUTOSAVE_MS);
-		window.addEventListener('beforeunload', this.onUnload);
+		document.addEventListener('visibilitychange', this.onVisibility);
 	}
 
-	private onUnload = (): void => {
-		// Change log already holds every edit; nothing else must happen synchronously.
+	private resumeAt: SpeedName | null = null;
+
+	/** Away from the tab: save, and hold the clock so nobody loses an election they weren't watching. */
+	private onVisibility = (): void => {
+		if (document.hidden) {
+			if (this.speed !== 'paused') { this.resumeAt = this.speed; this.setSpeed('paused'); }
+			void this.saveNow();
+		} else if (this.resumeAt) {
+			this.setSpeed(this.resumeAt);
+			this.resumeAt = null;
+		}
 	};
 
 	private queueSave(): void {
@@ -263,16 +274,33 @@ export class SimClient {
 			this.waiting.set(reqId, v => resolve(v as SimState));
 			this.post({ type: 'snapshot', reqId });
 		});
-		await CityStore.saveSnapshot(this.cityId, state);
+		if (this.disposed) return;
+		try {
+			await CityStore.saveSnapshot(this.cityId, state);
+			this.storageOk = true;
+		} catch (e) {
+			this.storageOk = false;
+			console.warn('[SimClient] Could not save in this browser.', e);
+		}
+	}
+
+	/** Stop without saving: the city is being replaced, or another tab has it. */
+	discard(): void {
+		this.stop();
 	}
 
 	async dispose(): Promise<void> {
 		if (this.disposed) return;
-		try { await this.saveNow(); } catch { /* best effort */ }
+		await this.saveNow();
+		this.stop();
+	}
+
+	private stop(): void {
+		if (this.disposed) return;
 		this.disposed = true;
 		if (this.autosaveTimer) clearInterval(this.autosaveTimer);
 		if (this.saveQueued) clearTimeout(this.saveQueued);
-		window.removeEventListener('beforeunload', this.onUnload);
+		document.removeEventListener('visibilitychange', this.onVisibility);
 		this.worker.terminate();
 		this.listeners.clear();
 	}
