@@ -14,18 +14,17 @@ const LIGHTING_KEYS: {
 	groundColor: number;
 	hemiIntensity: number;
 }[] = [
-	//                                                    sky (hemisphere top)    ground (hemisphere bottom)
-	{ hour: 0,  sun: 0xb0b0cc, sunIntensity: 0.6,  skyColor: 0x9898b0, groundColor: 0x707088, hemiIntensity: 0.45 },  // midnight — soft twilight
-	{ hour: 5,  sun: 0xb0b0cc, sunIntensity: 0.6,  skyColor: 0x9898b0, groundColor: 0x707088, hemiIntensity: 0.45 },
-	{ hour: 6,  sun: 0xe0e0e0, sunIntensity: 1.0,  skyColor: 0xd8d8d8, groundColor: 0xa0a0a0, hemiIntensity: 0.55 },  // dawn
-	{ hour: 7,  sun: 0xf0f0f0, sunIntensity: 1.6,  skyColor: 0xeaeaea, groundColor: 0xc0c0c0, hemiIntensity: 0.70 },  // morning
-	{ hour: 10, sun: Palette.sun, sunIntensity: 2.0, skyColor: Palette.ambient, groundColor: 0xd0d0d0, hemiIntensity: 0.90 },
-	{ hour: 14, sun: Palette.sun, sunIntensity: 2.0, skyColor: Palette.ambient, groundColor: 0xd0d0d0, hemiIntensity: 0.90 },
-	{ hour: 17, sun: 0xf0f0f0, sunIntensity: 1.7,  skyColor: 0xeaeaea, groundColor: 0xc0c0c0, hemiIntensity: 0.75 },  // afternoon
-	{ hour: 18, sun: 0xd8d8d8, sunIntensity: 1.1,  skyColor: 0xc8c8c8, groundColor: 0x909090, hemiIntensity: 0.55 },  // evening
-	{ hour: 19, sun: 0xc0c0d0, sunIntensity: 0.8,  skyColor: 0xb0b0b8, groundColor: 0x808090, hemiIntensity: 0.50 },  // dusk — twilight
-	{ hour: 21, sun: 0xb0b0cc, sunIntensity: 0.6,  skyColor: 0x9898b0, groundColor: 0x707088, hemiIntensity: 0.45 },  // night — soft twilight
-	{ hour: 24, sun: 0xb0b0cc, sunIntensity: 0.6,  skyColor: 0x9898b0, groundColor: 0x707088, hemiIntensity: 0.45 },
+	// Hours are solar: sunrise at 6, sunset at 18 (the city view stretches the clock to the season).
+	{ hour: 0,  sun: 0xa9bce6, sunIntensity: 0.9, skyColor: 0x7485b0, groundColor: 0x3d404e, hemiIntensity: 1.25 },
+	{ hour: 5,  sun: 0xa9bce6, sunIntensity: 0.9, skyColor: 0x7485b0, groundColor: 0x3d404e, hemiIntensity: 1.25 },
+	{ hour: 6,  sun: 0xffa070, sunIntensity: 0.9,  skyColor: 0x93a3c4, groundColor: 0x5a5048, hemiIntensity: 1.0 },
+	{ hour: 7,  sun: 0xffc995, sunIntensity: 2.6,  skyColor: 0xb6cbe6, groundColor: 0x8a7d6c, hemiIntensity: 1.35 },
+	{ hour: 9.5, sun: 0xfff0d8, sunIntensity: 3.9, skyColor: 0xc3d9f2, groundColor: 0xa59a86, hemiIntensity: 1.6 },
+	{ hour: 14.5, sun: 0xfff2dc, sunIntensity: 3.9, skyColor: 0xc3d9f2, groundColor: 0xa59a86, hemiIntensity: 1.6 },
+	{ hour: 16.8, sun: 0xffcf98, sunIntensity: 3.0, skyColor: 0xb9c9e0, groundColor: 0x8f7f6a, hemiIntensity: 1.35 },
+	{ hour: 18, sun: 0xff9560, sunIntensity: 1.0,  skyColor: 0x98a0c0, groundColor: 0x5c4f48, hemiIntensity: 1.0 },
+	{ hour: 19.4, sun: 0xa9bce6, sunIntensity: 0.9, skyColor: 0x7f8db4, groundColor: 0x45475a, hemiIntensity: 1.3 },
+	{ hour: 24, sun: 0xa9bce6, sunIntensity: 0.9, skyColor: 0x7485b0, groundColor: 0x3d404e, hemiIntensity: 1.25 },
 ];
 
 const SUN_ORBIT_RADIUS = 2000;
@@ -326,6 +325,6 @@ export class Lighting {
 
 		// Fill light tracks hemisphere sky at lower intensity
 		this.fill.color.copy(this.hemisphere.color);
-		this.fill.intensity = this.hemisphere.intensity * 0.5;
+		this.fill.intensity = this.hemisphere.intensity * 0.3;
 	}
 }

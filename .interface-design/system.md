@@ -2,24 +2,22 @@
 
 ## Direction
 
-**The model table.** The 3D city is a matte-white architectural study model. The HUD is the
-tracing paper laid over it: vellum sheets, graphite linework, and a single red pen for markups.
-Quiet, precise, hand-drafted. Never glossy, never glassy.
+**The real city under a drafting sheet.** The 3D city looks like Copenhagen: brick, tile, water, trees and
+daylight. The HUD is a sheet of vellum over it: warm paper, graphite text, thin rules. It is a game, so every
+sheet answers one of three questions: what needs doing, what will this cost, what did it change.
 
-- **Who:** architects, urban planners, transport students. One person at a time; cities are saved locally in the browser.
-- **Verb:** draw a road, line or zone, then read what it changes (modal split, commute times, congestion, budget), then revise.
-- **Feel:** a crit session over a physical model. The model is the subject; the UI is annotation.
+- **Who:** anyone curious about cities, with no planning background. One person at a time; cities are saved locally in the browser.
+- **Verb:** read what the city needs, build or change a tax, then see the result.
+- **Feel:** calm and clear. The city is the subject; plain words, few figures, one obvious next step.
 
 ## Signature
 
-1. **Title block top bar.** The TopBar reads like an architectural drawing title block: project
-   name, session / sheet number, day and time, scale. The cells are split by fine graphite rules,
-   not gaps.
-2. **Dimension-string metrics.** Metrics sit along a hairline with end ticks, like dimension strings
-   (`|— 1,240 kWh —|`). They are not label-over-number chips.
+1. **Title block top bar.** City, date, speed, then the figures that matter (fund, people, approval, electricity,
+   water, commute), each a button that opens its detail. Cells are split by thin rules, not gaps.
+2. **Before and after.** Every decision gets a table of before, after and change. A forecast comes first, in the
+   placement chip, and the measured result later, in Results.
 3. **Vellum sheets.** Panels are translucent warm paper over the model, with hairline borders and no shadows.
-4. **Redline.** The only accent. It marks active tools, placement mode, the selection and warnings.
-   It replaces the blue `CommandBorder`.
+4. **Redline.** The only accent. It marks problems, the selection and destructive actions.
 5. **Drafting ticks.** Corner registration ticks on the primary panels and a scale bar near the view
    radius control.
 
@@ -31,7 +29,7 @@ Names must sound like the drafting table. Never use `--gray-500` or `--surface-2
 :root {
   /* Paper / surfaces (same warm hue, lightness shifts only) */
   --chipboard:      #ece8e1;               /* page / canvas fallback behind the scene */
-  --vellum:         rgba(250, 248, 244, 0.90); /* base panel */
+  --vellum:         rgba(250, 248, 244, 0.96); /* base panel */
   --vellum-raised:  rgba(253, 252, 249, 0.96); /* dropdowns, popovers, tooltips */
   --vellum-inset:   rgba(236, 232, 225, 0.70); /* inputs, sliders tracks, wells */
   --kraft:          #d9cfbf;               /* secondary fills, inactive toggles */
@@ -68,7 +66,7 @@ Names must sound like the drafting table. Never use `--gray-500` or `--surface-2
   /* Type */
   --font-letter:    'Barlow', system-ui, sans-serif;               /* body, headings */
   --font-label:     'Barlow Semi Condensed', 'Barlow', sans-serif; /* labels, title-block captions */
-  --font-figure:    'IBM Plex Mono', ui-monospace, Consolas, monospace; /* all numbers */
+  --font-figure:    'Barlow', system-ui, sans-serif; /* all numbers, tabular */
 
   /* Radius: near-sharp, like cut paper */
   --cut-sm: 2px;   /* buttons, inputs, chips */
@@ -77,8 +75,8 @@ Names must sound like the drafting table. Never use `--gray-500` or `--surface-2
 }
 ```
 
-The scene palette lives in `src/rendering/Palette.ts` (milky white model). The HUD must stay warmer
-and more translucent than the model so it reads as a layer *over* it.
+City materials live in `src/rendering/palette3d.ts` and `src/rendering/city/facades.ts`. The HUD stays paler and
+warmer than the city so text is easy to read over it.
 
 ## Depth
 
@@ -94,8 +92,8 @@ low: tracing paper diffuses, it doesn't frost.
 | Panel heading | Barlow | 13px / 600 | |
 | Body | Barlow | 13px / 400 | |
 | Label / caption | Barlow Semi Condensed | 10–11px / 500 | uppercase, tracking 0.08em, `--graphite-3` |
-| Figure / metric | IBM Plex Mono | 13–14px / 500 | `font-variant-numeric: tabular-nums` |
-| Clock | IBM Plex Mono | 16px / 500 | |
+| Figure / metric | Barlow | 13–14px / 500 | `font-variant-numeric: tabular-nums` |
+| Clock | Barlow | 16px / 500 | |
 
 Every number uses `--font-figure`. Labels never compete with figures.
 
@@ -111,23 +109,24 @@ Hit targets stay ≥ 34px on desktop and ≥ 44px on mobile.
 
 ## City HUD layout
 
-Title block across the top. Tool palette (left, grouped Survey / Network / Transit / Land) with an
-options sheet beside it for the active tool. Inspector and panels (Budget, Transport, Lines, Before/after)
-share the right column, one at a time. Overlay toggles with a legend ramp sit bottom-right. The planner
-readout chip sits bottom-centre with a redline border. Heat maps use one hue family: vellum → amber → redline
-for load; vellum → teal-ink for good quantities (accessibility, land value).
+Title block across the top. City hall (advice and goals) top left. Build bar bottom centre: a category opens a tray
+of cards with price and effect, and the placement chip sits above it. Detail sheets share the right column, one at a
+time. Map layers open on the right with a legend. News appears under the title block and fades.
+
+## Charts
+
+Sources keep one colour each, in this order: `#257de0`, `#f47230`, `#00b894`, `#f2a600`, `#ee7fac` (`SERIES` in
+`src/ui/city/format.ts`). Demand is a graphite line. Every chart has a legend and a hover read-out, and red and green
+always come with an arrow or a word.
 
 ## Component Patterns
 
 - **Title block (TopBar):** a single row of cells separated by 1px `--rule-fine` vertical rules. Each
   cell has a caption label on top (Semi Condensed, uppercase) and a value below (figure or letter).
   The outer border is `--rule-fine`, radius `--cut-md`.
-- **Dimension metric (CityDashboard, EnergyDashboard):** caption above, then a `--rule-heavy`
-  hairline with 4px end ticks and the figure centred over the line. Status colours only tint the figure.
 - **Toggle / speed buttons:** transparent at rest, `--control-hover` on hover. Active gets a
   `--redline` 2px underline plus `--graphite` text. Don't fill active buttons.
-- **Placement / command mode:** a 2px `--redline-edge` viewport frame with corner ticks, and the
-  hint chip in `--vellum-raised` with redline text. Not a solid coloured pill.
+- **Placement mode:** a graphite viewport frame and the placement chip. The chip turns red, with the reason, when a spot will not work.
 - **Tooltips / entity inspector:** `--vellum-raised`, `--rule-fine` border, leader-line feel
   (a 1px rule from the anchor where feasible).
 - **Inputs / slider tracks:** `--vellum-inset`. Slider thumb is graphite, and the filled track is `--graphite-2`.
@@ -145,7 +144,7 @@ loading (dashed `--rule-fine` placeholder lines), empty (a caption-style note) a
 ## Avoid
 
 - Drop shadows and frosted glass (the current TopBar/SidePanel look)
-- Blue anywhere except water and flow overlays
+- Blue anywhere except water, flow overlays and the first chart colour
 - The Vite template tokens in `src/index.css` (`--accent: #aa3bff`, etc.). Replace them with the tokens above.
 - Large radii; nothing exceeds `--cut-lg`
-- Pure white panels: they disappear into the white model
+- Pure white panels

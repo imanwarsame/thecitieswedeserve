@@ -9,7 +9,10 @@ import { inspectAt } from '../telemetry/inspect';
 import { reportUsageNow } from '../telemetry/telemetry';
 import { diagnoseLine } from '../telemetry/diagnose';
 import { isochrone, catchmentAt } from '../land/accessibility';
-import { upkeepBreakdown } from '../economy/economy';
+import { projectedLines } from '../economy/economy';
+import { batteryCapacity, outlook, storageCapacity, waterSources } from '../utilities/utilities';
+import { activeGoals } from '../game/goals';
+import { advise } from '../game/advisor';
 
 /**
  * Simulation runner. Fixed-timestep accumulator: real elapsed time × speed
@@ -59,11 +62,13 @@ function publish(force = false): void {
 	}
 	if (force || sim.buildingsVersion !== sent.buildings) {
 		sent.buildings = sim.buildingsVersion;
-		post({ type: 'buildings', data: { version: sim.buildingsVersion, buildings: st.buildings, access: [...sim.access].map(([id, a]) => [id, a.node]) } });
+		post({ type: 'buildings', data: { version: sim.buildingsVersion, buildings: st.buildings, access: [...sim.access].map(([id, a]) => [id, a.node]), powerDistrict: sim.powerDistrict, waterDistrict: sim.waterDistrict } });
 	}
 	if (force || sim.parcelsVersion !== sent.parcels) {
 		sent.parcels = sim.parcelsVersion;
-		post({ type: 'parcels', data: { version: sim.parcelsVersion, zones: st.zones, landValue: st.landValue, zonable: sim.parcelZonable } });
+		const free = new Uint8Array(st.zones.length);
+		for (let i = 0; i < free.length; i++) if (sim.isFree(i)) free[i] = 1;
+		post({ type: 'parcels', data: { version: sim.parcelsVersion, zones: st.zones, landValue: st.landValue, zonable: sim.parcelZonable, free } });
 	}
 	if (force || sim.flowsVersion !== sent.flows) {
 		sent.flows = sim.flowsVersion;
@@ -102,8 +107,15 @@ function publishTelemetry(): void {
 			impacts: st.telemetry.impacts,
 			ledger: e.history,
 			today: e.today,
-			upkeep: upkeepBreakdown(sim),
-			economy: { cash: e.cash, taxRates: e.taxRates, funding: e.funding, loans: e.loans, demand: e.demand, daysNegative: e.daysNegative },
+			projected: projectedLines(sim),
+			economy: { cash: e.cash, taxRates: e.taxRates, policy: e.policy, taxBase: e.taxBase, funding: e.funding, loans: e.loans, demand: e.demand, monthsNegative: e.monthsNegative },
+			utilities: st.utilities,
+			outlook: { power: outlook(sim, 'power'), water: outlook(sim, 'water') },
+			storage: { power: batteryCapacity(sim).mwh, water: storageCapacity(sim) },
+			waterSources: waterSources(sim),
+			game: st.game,
+			goals: activeGoals(sim),
+			issues: advise(sim),
 			failedTripsToday: st.telemetry.failedTripsToday,
 			lineBoardHours: st.telemetry.lineBoardHours ?? {},
 			lineBoardNow: st.flows.curBoard ?? {},

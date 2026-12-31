@@ -2,17 +2,21 @@ import type { Building, SimState, Trip } from './state';
 import type { BuildingKind, Vec2 } from './core/types';
 import { MINUTES_PER_DAY } from './core/types';
 import { WorldIndex } from './world';
-import { NetworkIndex } from './network/Network';
+import { NetworkIndex, segmentWidth } from './network/Network';
+import { projectOnSegment } from './core/geometry';
 import { RoadGraph } from './routing/RoadGraph';
 import { TransitGraph } from './routing/TransitGraph';
 import { Router, computeAccess, type Access } from './routing/Router';
 import { deriveLinePattern, type LinePattern } from './transit/lines';
-import { TRANSIT_SPECS, LAND, ROAD_SPECS } from './config';
+import { TRANSIT_SPECS, LAND, ROAD_SPECS, TRAFFIC_CO2 } from './config';
 import { processPeople, planAllDays } from './agents/schedule';
 import { dailyPopulation, hourlyArrivals } from './agents/population';
 import { scheduleDailyVehicles, processVehicleQueue } from './economy/freight';
-import { dailyClose, accrueFare, hourlyAccrual } from './economy/economy';
-import { energyHour } from './energy';
+import { accrueCongestionCharge, accrueFare, closeFlowHour, dailyClose, hourlyAccrual } from './economy/economy';
+import { powerHour, waterHour, STATION } from './utilities/utilities';
+import { gameHour, gameMonth } from './game/game';
+import { monthlyEvents } from './game/events';
+import { openBuildings } from './land/openings';
 import { dailyLand } from './land/growth';
 import { closeHour, recordTripEnd, updateImpacts, computeSummary } from './telemetry/telemetry';
 import { applyCommand, type Command, type CommandResult } from './commands';
@@ -24,11 +28,14 @@ import { SpatialHash } from './core/SpatialHash';
  * time or frame rate; the runner decides how many ticks to execute per frame.
  *
  * Tick order (minute m of the day):
- *   00:00  daily close (economy), new day plans, vehicle schedules
+ *   00:00  month close (economy), election, events, new day plans, vehicle schedules
  *   03:00  population dynamics (move in/out, job & school matching)
  *   04:00  land value, accessibility, building health, growth/abandonment
+ *   :00    finished buildings open
  *   every  people events, freight/service queue, trip completions
- *   :59    hour close: smooth flows, refresh congestion, telemetry, energy
+ *   :59    hour close: money, power, water, flows, congestion, telemetry, approval
+ *
+ * One simulated day is the typical day of a month: see calendar.ts.
  */
 export class Simulation {
 	state: SimState;
@@ -42,8 +49,13 @@ export class Simulation {
 	busPceBySeg = new Map<number, number>();
 	/** Parcels close enough to a zonable road to be built on. */
 	parcelZonable: Uint8Array = new Uint8Array(0);
+	/** Parcels under or right beside a street or surface track. */
+	parcelBlocked: Uint8Array = new Uint8Array(0);
+	/** Building id → its substation / pumping station building id, or -1. */
+	powerDistrict = new Int32Array(0);
+	waterDistrict = new Int32Array(0);
 	buildingHash = new SpatialHash(60);
-	/** Building ids by kind (non-abandoned), rebuilt on change. */
+	/** Open, non-abandoned building ids by kind, rebuilt on change. */
 	byKind = new Map<BuildingKind, number[]>();
 
 	/** Versions for change notification to the renderer. */
@@ -74,6 +86,7 @@ export class Simulation {
 	markBuildingsDirty(): void {
 		this.buildingsDirty = true;
 		this.buildingsVersion++;
+		this.parcelsVersion++; // which parcels are free changes with it
 	}
 
 	ensureDerived(force = false): void {
@@ -98,7 +111,7 @@ export class Simulation {
 			this.rebuildBuildingIndex();
 		}
 		if (netChanged || this.linesDirty || this.buildingsDirty || !this.router) {
-			this.transit = new TransitGraph(st.network, this.net, this.patterns, st.flows);
+			this.transit = new TransitGraph(st.network, this.net, this.patterns, st.flows, st.economy.policy.fareFactor);
 			this.router = new Router(st, this.roads, this.transit, this.patterns, this.access);
 		}
 		this.linesDirty = false;
@@ -135,16 +148,56 @@ export class Simulation {
 		this.linesVersion++;
 	}
 
+	/** Which parcels front a street close enough to build on, and which lie under one. */
 	private computeZonable(): void {
 		const st = this.state;
 		const parcels = st.world.parcels;
-		this.parcelZonable = new Uint8Array(parcels.length);
-		for (const p of parcels) {
-			if (p.water) continue;
-			const near = this.net.nearestSegment(p, LAND.zoneAccessM, s => s.kind === 'road' && s.grade === 'ground' && ROAD_SPECS[s.roadClass].zoningAccess);
-			if (near) this.parcelZonable[p.id] = 1;
+		const zonable = this.parcelZonable = new Uint8Array(parcels.length);
+		const blocked = this.parcelBlocked = new Uint8Array(parcels.length);
+		for (const s of st.network.segments) {
+			if (!s || s.grade !== 'ground') continue;
+			const a = st.network.nodes[s.a]!, b = st.network.nodes[s.b]!;
+			const access = s.kind === 'road' && ROAD_SPECS[s.roadClass].zoningAccess;
+			const clear = segmentWidth(s) / 2 + LAND.roadSetbackM;
+			const reach = access ? LAND.zoneAccessM : clear;
+			const mid = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
+			for (const id of this.world.parcelsWithin(mid, s.length / 2 + reach)) {
+				if (zonable[id] && blocked[id]) continue;
+				const p = parcels[id];
+				if (p.water) continue;
+				const d = projectOnSegment(p, a, b).d;
+				if (access && d <= reach) zonable[id] = 1;
+				if (d <= clear) blocked[id] = 1;
+			}
 		}
 		this.parcelsVersion++;
+	}
+
+	/** Open land: dry, not under a street, not in a park, and nothing built on it. */
+	isFree(parcel: number): boolean {
+		const w = this.state.world;
+		const p = w.parcels[parcel];
+		return !!p && !p.water && !this.parcelBlocked[parcel] && !(w.cover?.[parcel]) && this.state.parcelBuilding[parcel] < 0;
+	}
+
+	private assignDistricts(): void {
+		const st = this.state;
+		const assign = (kind: 'power' | 'water') => {
+			const out = new Int32Array(st.buildings.length).fill(-1);
+			const at = (this.byKind.get(STATION[kind]) ?? []).map(id => st.buildings[id]!);
+			if (!at.length) return out;
+			for (const b of st.buildings) {
+				if (!b) continue;
+				let bd = Infinity;
+				for (const s of at) {
+					const d = (s.x - b.x) ** 2 + (s.z - b.z) ** 2;
+					if (d < bd) { bd = d; out[b.id] = s.id; }
+				}
+			}
+			return out;
+		};
+		this.powerDistrict = assign('power');
+		this.waterDistrict = assign('water');
 	}
 
 	private rebuildBuildingIndex(): void {
@@ -157,12 +210,13 @@ export class Simulation {
 			this.buildingHash.insertPoint(b.id, b.x, b.z);
 			const a = computeAccess(st, this.net, b);
 			if (a) this.access.set(b.id, a);
-			if (!b.abandoned) {
+			if (!b.abandoned && b.openAt <= st.tick) {
 				const list = this.byKind.get(b.kind) ?? [];
 				list.push(b.id);
 				this.byKind.set(b.kind, list);
 			}
 		}
+		this.assignDistricts();
 	}
 
 	buildingsNear(p: Vec2, radius: number): Building[] {
@@ -192,7 +246,7 @@ export class Simulation {
 					if (s.a === leg.nodes[i - 1]) f.curAB[sid] += scale * pce;
 					else f.curBA[sid] += scale * pce;
 					sample.vehKm += (s.length / 1000) * scale;
-					sample.co2Kg += (s.length / 1000) * scale * (pce > 1 ? 0.9 : 0.17);
+					sample.co2Kg += (s.length / 1000) * scale * (pce > 1 ? TRAFFIC_CO2.truckKgPerKm : TRAFFIC_CO2.carKgPerKm);
 				}
 			} else if (leg.mode === 'walk') {
 				for (let i = 1; i < leg.nodes.length; i++) {
@@ -211,9 +265,10 @@ export class Simulation {
 					const key = `${leg.line}:${k}`;
 					f.curRide[key] = (f.curRide[key] ?? 0) + scale;
 				}
-				accrueFare(st, p.mode, TRANSIT_SPECS[p.mode].fare * scale);
+				accrueFare(st, p.mode, scale);
 			}
 		}
+		if (trip.person >= 0 && trip.mode === 'car') accrueCongestionCharge(st, scale);
 		this.startedTrips.push(trip);
 		return trip;
 	}
@@ -265,6 +320,10 @@ export class Simulation {
 
 		if (m === 0) {
 			dailyClose(this);
+			if (st.tick > 0) {
+				gameMonth(this);
+				monthlyEvents(this);
+			}
 			planAllDays(this);
 			scheduleDailyVehicles(this);
 		}
@@ -275,6 +334,8 @@ export class Simulation {
 			dailyLand(this);
 			this.ensureDerived();
 		}
+
+		if (m % 60 === 0 && openBuildings(this)) this.ensureDerived();
 
 		processPeople(this);
 		processVehicleQueue(this);
@@ -304,16 +365,18 @@ export class Simulation {
 
 		if (m % 60 === 59) {
 			hourlyAccrual(this);
-			energyHour(this);
+			waterHour(this);
+			powerHour(this);
+			closeFlowHour(st);
 			closeHour(this);
 			this.roads.updateTimes(st.flows, this.busPceBySeg);
+			// Crowding changed → transit costs change.
+			this.transit.refresh(this.patterns, st.flows, st.economy.policy.fareFactor);
 			this.router.invalidate();
-			// Crowding changed → transit graph costs change.
-			this.transit = new TransitGraph(st.network, this.net, this.patterns, st.flows);
-			this.router = new Router(st, this.roads, this.transit, this.patterns, this.access);
 			this.flowsVersion++;
-			updateImpacts(this);
 			st.telemetry.lastSummary = computeSummary(this);
+			gameHour(this);
+			updateImpacts(this);
 		}
 
 		st.tick++;

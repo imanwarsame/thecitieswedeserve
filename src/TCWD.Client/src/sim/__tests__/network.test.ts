@@ -158,6 +158,7 @@ describe('road planner', () => {
 describe('metro stations', () => {
 	it('can be placed before any track, and new tunnel track snaps to them', () => {
 		const sim = makeCity(5);
+		sim.state.economy.cash = 1e9; // this is about geometry, not money
 		const a = sim.apply({ type: 'placeStop', mode: 'metro', at: { x: -300, z: -250 } });
 		const b = sim.apply({ type: 'placeStop', mode: 'metro', at: { x: 300, z: -250 } });
 		expect(a.ok && b.ok).toBe(true);

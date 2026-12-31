@@ -1,12 +1,15 @@
-import type { ImpactMetrics, ImpactReport, ImpactTarget, MetricsSummary, TelemetryState, Trip } from '../state';
+import { cutsAvoided } from '../game/costBenefit';
+import type { DistrictLoad, ImpactMetrics, ImpactReport, ImpactTarget, MetricsSummary, TelemetryState, Trip } from '../state';
 import type { Simulation } from '../Simulation';
 import type { Mode, Vec2 } from '../core/types';
 import { MINUTES_PER_DAY } from '../core/types';
 import { emptyHourSample } from '../state';
 import { BEHAVIOUR } from '../config';
 import { counts, WORKPLACE_KINDS } from '../agents/population';
-import { projectedNetPerDay } from '../economy/economy';
+import { projectedNetPerMonth } from '../economy/economy';
 import { catchmentAt } from '../land/accessibility';
+import { districtOutlook, firmSupply, outlook, tightest, waterSources } from '../utilities/utilities';
+import { cutsFelt } from '../game/approval';
 import { resolveSegments } from '../network/Network';
 
 /**
@@ -83,6 +86,15 @@ export function reportUsageNow(sim: Simulation, r: ImpactReport): number {
 			return t.node !== undefined ? f.curStopUse[t.node] ?? 0 : 0;
 		case 'line':
 			return r.lines.reduce((sum, lid) => sum + (f.curBoard?.[lid] ?? 0), 0);
+		case 'housing': {
+			let n = 0;
+			for (const p of st.persons) if (p && p.home === t.building) n++;
+			return n * st.agentScale;
+		}
+		case 'power':
+		case 'water':
+		case 'policy':
+			return 0;
 		case 'service': {
 			const b = t.building !== undefined ? st.buildings[t.building] : null;
 			if (!b) return 0;
@@ -178,6 +190,8 @@ export function computeSummary(sim: Simulation): MetricsSummary {
 		if (p.role === 'worker') { if (p.work >= 0) employed++; else unemployed++; }
 		if (p.role === 'student') students++;
 	}
+	let homesCap = 0;
+	for (const id of sim.byKind.get('residential') ?? []) homesCap += st.buildings[id]!.capacity;
 	let jobs = 0;
 	for (const k of WORKPLACE_KINDS) for (const id of sim.byKind.get(k) ?? []) jobs += st.buildings[id]!.capacity;
 
@@ -240,6 +254,14 @@ export function computeSummary(sim: Simulation): MetricsSummary {
 		}
 	}
 
+	// Tightest hour of the last 24, by share of what could have been supplied.
+	let tight = { demand: 0, available: 0 };
+	for (const h of st.utilities.power.hours.slice(-24)) if (!tight.available || h.demand / h.available > tight.demand / tight.available) tight = h;
+	const waterDay = st.utilities.water.hours.slice(-24);
+	// Part of a day says little about the whole (nobody showers at noon), so the first day shows the expected use.
+	const waterUse = waterDay.length >= 24 ? waterDay.reduce((sum, h) => sum + h.demand, 0) : outlook(sim, 'water')[0].need;
+	const cuts = cutsFelt(sim);
+
 	return {
 		population: population * scale,
 		jobs,
@@ -258,13 +280,23 @@ export function computeSummary(sim: Simulation): MetricsSummary {
 		lineRidership,
 		catchment: { jobs15: w ? c15 / w : 0, jobs30: w ? c30 / w : 0, jobs45: w ? c45 / w : 0 },
 		cash: st.economy.cash,
-		netPerDay: projectedNetPerDay(sim),
+		netPerMonth: projectedNetPerMonth(sim),
+		approval: st.game.approval,
+		housingFree: Math.max(0, homesCap - population * scale),
+		powerPeakMW: tight.demand,
+		powerAvailableMW: tight.available,
+		waterUseML: waterUse,
+		waterCapacityML: waterSources(sim).total,
+		darkShare: cuts.darkShare,
+		dryShare: cuts.dryShare,
 	};
 }
 
 // ── Impact reports ────────────────────────────────────────────
 
+/** "After" is read one month (one typical day) after the change opens, and again after three. */
 const IMPACT_WINDOW_MIN = MINUTES_PER_DAY;
+const LOCAL_M = 400;
 const CORRIDOR_M = 450;
 
 export interface PendingImpact {
@@ -279,19 +311,28 @@ export function measureBefore(sim: Simulation, at: Vec2): PendingImpact {
 	return { at, corridorSegs, before: impactMetrics(sim, at, corridorSegs, []) };
 }
 
-/** Register the report after the change; "after" is measured one simulated day later. */
-export function createImpact(sim: Simulation, label: string, pending: PendingImpact, lines: number[] = [], target?: ImpactTarget): number {
+/** Register the report after the change; "after" is measured one month after it opens. */
+export function createImpact(sim: Simulation, label: string, pending: PendingImpact, lines: number[] = [], target?: ImpactTarget, opts: { cost?: number; opensAt?: number } = {}): number {
 	const st = sim.state;
 	const t = st.telemetry;
 	const id = t.nextImpactId++;
 	const mark = target?.kind === 'service' && target.building !== undefined ? st.buildings[target.building]?.visitsToday ?? 0 : undefined;
 	t.impacts.push({
-		id, label, at: pending.at, createdAt: st.tick, readyAt: st.tick + IMPACT_WINDOW_MIN,
+		id, label, at: pending.at, createdAt: st.tick, opensAt: opts.opensAt ?? st.tick, readyAt: (opts.opensAt ?? st.tick) + IMPACT_WINDOW_MIN,
+		cost: opts.cost ?? 0,
 		target, usage: [], usageMark: mark,
 		status: 'measuring', corridorSegs: pending.corridorSegs, lines,
 		before: pending.before,
 		after: null,
 	});
+	const plant = target?.building !== undefined ? st.buildings[target.building] : null;
+	const firm = plant ? firmSupply(plant.kind, plant.rating) : 0;
+	if (plant && firm > 0) {
+		const utility = target!.kind === 'water' ? 'water' as const : 'power' as const;
+		// The outlook already counts the new plant from the month it opens; take it out to see the gap it fills.
+		const without = outlook(sim, utility).map(m => (plant.openAt <= (m.day + 0.7) * MINUTES_PER_DAY ? { ...m, have: m.have - firm } : m));
+		t.impacts[t.impacts.length - 1].avoided = cutsAvoided(utility, without, firm);
+	}
 	if (t.impacts.length > 30) t.impacts.shift();
 	return id;
 }
@@ -318,6 +359,20 @@ function impactMetrics(sim: Simulation, at: Vec2, corridorSegs: number[], lines:
 		n++;
 	}
 	const c = catchmentAt(sim, at);
+	const near = sim.buildingsNear(at, LOCAL_M);
+	const homes = new Set(near.filter(b => b.kind === 'residential').map(b => b.id));
+	let localPeople = 0;
+	for (const p of st.persons) if (p && homes.has(p.home)) localPeople += st.agentScale;
+	const value = near.reduce((sum, b) => sum + b.landValue, 0);
+	const districtLoad = (kind: 'substation' | 'pumpStation'): number => {
+		let best: DistrictLoad | undefined, bd = Infinity;
+		for (const id of sim.byKind.get(kind) ?? []) {
+			const b = st.buildings[id]!;
+			const d = (b.x - at.x) ** 2 + (b.z - at.z) ** 2;
+			if (d < bd) { bd = d; best = st.utilities.districts[id]; }
+		}
+		return best ? districtOutlook(sim, kind === 'substation' ? 'power' : 'water', best) : 0;
+	};
 	let ridership = 0;
 	for (const lid of lines) ridership += s.lineRidership[lid]?.perDay ?? 0;
 	return {
@@ -328,5 +383,18 @@ function impactMetrics(sim: Simulation, at: Vec2, corridorSegs: number[], lines:
 		corridorVolume: vol,
 		catchment: { jobs15: c.jobs15, jobs30: c.jobs30, jobs45: c.jobs45 },
 		ridership,
+		population: s.population,
+		employed: s.employed,
+		approval: s.approval,
+		netPerMonth: s.netPerMonth,
+		co2TonnesDay: s.co2TonnesDay,
+		powerMargin: tightest(outlook(sim, 'power')).margin,
+		waterMargin: tightest(outlook(sim, 'water')).margin,
+		renewableShare: s.renewableShare,
+		housingFree: s.housingFree,
+		localPeople,
+		localPower: districtLoad('substation'),
+		localWater: districtLoad('pumpStation'),
+		localLandValue: near.length ? value / near.length : 0,
 	};
 }

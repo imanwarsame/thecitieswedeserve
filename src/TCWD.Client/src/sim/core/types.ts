@@ -56,7 +56,16 @@ export type BuildingKind =
 	| 'wind'
 	| 'gas'
 	| 'dataCentre'
-	| 'serviceDepot';
+	| 'serviceDepot'
+	| 'battery'
+	| 'substation'
+	| 'waterworks'
+	| 'desalination'
+	| 'waterTower'
+	| 'pumpStation';
+
+/** Homes the city builds itself, as opposed to homes that grow on zoned land. */
+export type HousingProject = 'terraces' | 'courtyard' | 'tower';
 
 export type BuildingOrigin = 'baseline' | 'grown' | 'placed';
 
@@ -67,5 +76,16 @@ export type PersonRole = 'worker' | 'student' | 'retiree';
 /** Budget categories the player can fund between 50 % and 150 %. */
 export type BudgetCategory = 'roads' | 'transit' | 'services';
 
-/** Tax sectors. */
-export type TaxSector = 'residential' | 'commercial' | 'office' | 'industrial';
+/** What the city taxes. */
+export type TaxKind = 'income' | 'property' | 'business';
+
+/** Charges that steer how people travel. */
+export interface TransportPolicy {
+	/** Euros per car trip into the city; 0 = no scheme. */
+	congestionCharge: number;
+	/** Multiplier on the standard bus and metro fare (0 = free). */
+	fareFactor: number;
+}
+
+/** The two utilities with their own supply, demand and local networks. */
+export type UtilityKind = 'power' | 'water';

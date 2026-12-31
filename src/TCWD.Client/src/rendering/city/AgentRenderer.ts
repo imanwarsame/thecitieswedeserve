@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { NetNode, Trip, TransitLine } from '../../sim/state';
 import type { LinePattern } from '../../sim/transit/lines';
 import { tripPosition } from '../../sim/agents/position';
@@ -31,6 +32,20 @@ function pool(geo: THREE.BufferGeometry, color: THREE.Color, max: number, parent
 	mesh.castShadow = false;
 	parent.add(mesh);
 	return { mesh, n: 0, max };
+}
+
+const CAR_PAINT = ['#d8d8d6', '#23262b', '#8b9095', '#3c4a5e', '#b9bcbd', '#7a2f2b', '#4c5054', '#e6e4de', '#5d7488'].map(c => new THREE.Color(c));
+
+/** Body and a darker glasshouse, tinted per car. */
+function carGeometry(): THREE.BufferGeometry {
+	const part = (g: THREE.BufferGeometry, k: number) => {
+		g.setAttribute('color', new THREE.Float32BufferAttribute(new Array(g.getAttribute('position').count * 3).fill(k), 3));
+		return g;
+	};
+	return mergeGeometries([
+		part(new THREE.BoxGeometry(1.85, 0.75, 4.3).translate(0, 0.6, 0), 1),
+		part(new THREE.BoxGeometry(1.6, 0.55, 2.2).translate(0, 1.22, -0.15), 0.18),
+	])!;
 }
 
 export class AgentRenderer {
@@ -69,7 +84,8 @@ export class AgentRenderer {
 	constructor(parent: THREE.Object3D) {
 		this.group.name = 'agents';
 		parent.add(this.group);
-		this.cars = pool(new THREE.BoxGeometry(2, 1.5, 4.3).translate(0, 0.75, 0), C3.car, MAX_CARS, this.group);
+		this.cars = pool(carGeometry(), new THREE.Color('#ffffff'), MAX_CARS, this.group, true);
+		(this.cars.mesh.material as THREE.MeshStandardMaterial).vertexColors = true;
 		this.trucks = pool(new THREE.BoxGeometry(2.4, 3, 8).translate(0, 1.5, 0), C3.truck, MAX_TRUCKS, this.group, true);
 		this.peds = pool(new THREE.CylinderGeometry(0.45, 0.45, 1.8, 6).translate(0, 0.9, 0), C3.walker, MAX_PEDS, this.group);
 		this.buses = pool(new THREE.BoxGeometry(2.6, 3.1, 12).translate(0, 1.55, 0), new THREE.Color('#ffffff'), MAX_TRANSIT, this.group, true);
@@ -111,7 +127,7 @@ export class AgentRenderer {
 			else if (t.person < 0) {
 				this.color.copy(t.purpose === 'service' ? C3.service : C3.truck);
 				this.put(this.trucks, x, y, z, pos.heading, Math.min(boost, 2), this.color);
-			} else this.put(this.cars, x, y, z, pos.heading, Math.min(boost, 2.2));
+			} else this.put(this.cars, x, y, z, pos.heading, Math.min(boost, 2.2), CAR_PAINT[t.id % CAR_PAINT.length]);
 			if (t.id === this.selectedTrip) {
 				this.marker.position.set(x, y + 0.5, z);
 				this.marker.scale.setScalar(boost);

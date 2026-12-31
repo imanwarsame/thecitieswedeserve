@@ -81,7 +81,7 @@ export function deriveLinePattern(
 		const leg = line.mode === 'bus' ? busLeg(roads, a, b) : railLeg(net, index, a, b);
 		if (!leg) {
 			const na = net.nodes[a]!, nb = net.nodes[b]!;
-			errors.push(`No ${line.mode === 'bus' ? 'road' : 'track'} connection between ${na.stopName || 'stop ' + a} and ${nb.stopName || 'stop ' + b}.`);
+			errors.push(`No ${line.mode === 'bus' ? 'road' : 'track'} connection between ${na.stopName || 'stop ' + a} and ${nb.stopName || 'stop ' + b}.${line.mode === 'bus' ? ' One of them may be on a one-way street or a road that leaves the map: try a stop nearby.' : ''}`);
 			continue;
 		}
 		leg.rideMin += spec.dwellMin;

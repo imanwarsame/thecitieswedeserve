@@ -62,6 +62,14 @@ export class RibbonBuilder {
 		}
 	}
 
+	/** One flat quad: bottom a→b, top c→d. */
+	face(a: number[], b: number[], c: number[], d: number[], color: THREE.Color): void {
+		const base = this.pos.length / 3;
+		this.pos.push(...a, ...b, ...c, ...d);
+		for (let i = 0; i < 4; i++) this.col.push(color.r, color.g, color.b);
+		this.idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+	}
+
 	build(): THREE.BufferGeometry {
 		const g = new THREE.BufferGeometry();
 		g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));

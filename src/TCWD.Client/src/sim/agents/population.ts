@@ -74,19 +74,24 @@ export function seedPopulation(sim: Simulation, fill = 0.85): void {
 		const agents = stochasticRound(st.rng, (b.capacity * fill) / st.agentScale);
 		for (let i = 0; i < agents; i++) createPerson(sim, b.id, pickRole(sim));
 	}
-	matchJobsAndSchools(sim, Infinity);
+	// Each round samples a few workplaces; three rounds settle a working city.
+	for (let i = 0; i < 3; i++) matchJobsAndSchools(sim, Infinity);
 	for (const p of st.persons) if (p) planDay(sim, p, true);
 }
 
 /** Daily: departures, arrivals, job & school matching. */
 export function dailyPopulation(sim: Simulation): void {
 	const st = sim.state;
+	// An unpopular city loses people a little at a time; long cuts drive out the homes they hit.
+	const discontent = Math.max(0, 42 - st.game.approval) / 42 * 0.035;
 
 	// ── Leave: abandoned homes, long-term unemployment, unbearable commutes ──
 	for (const p of st.persons) {
 		if (!p) continue;
 		const home = st.buildings[p.home];
 		if (!home || home.abandoned) { removePerson(sim, p); continue; }
+		const leave = discontent + Math.min(0.12, home.darkHours * 0.012 + home.dryHours * 0.016);
+		if (leave > 0 && rand(st.rng) < leave) { removePerson(sim, p); continue; }
 		if (p.role === 'worker') {
 			if (p.work < 0) p.unemployedDays++;
 			else p.unemployedDays = 0;
@@ -113,13 +118,14 @@ export function hourlyArrivals(sim: Simulation): void {
 	const st = sim.state;
 	const scale = st.agentScale;
 	const demand = st.economy.demand.residential;
-	const pullDay = Math.max(0, Math.min(1, 0.12 + demand * 0.35));
+	// People move to a city they hear good things about.
+	const pullDay = Math.max(0, Math.min(1, (0.05 + demand * 0.16) * Math.min(1.3, st.game.approval / 50)));
 	if (pullDay <= 0) return;
 	const pullHour = 1 - Math.pow(1 - pullDay, 1 / 24);
 	const { residents } = counts(sim);
 	let arrived = 0;
 	for (const b of st.buildings) {
-		if (!b || b.kind !== 'residential' || b.abandoned || !sim.access.has(b.id)) continue;
+		if (!b || b.kind !== 'residential' || b.abandoned || b.openAt > st.tick || !sim.access.has(b.id)) continue;
 		const free = b.capacity / scale - residents[b.id];
 		if (free < 0.5) continue;
 		const n = stochasticRound(st.rng, free * pullHour * (0.5 + b.health * 0.5));

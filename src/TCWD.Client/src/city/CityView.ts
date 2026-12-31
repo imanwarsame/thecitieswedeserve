@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import type { Engine } from '../core/Engine';
 import type { SimClient } from '../sim/worker/SimClient';
 import type { Vec2 } from '../sim/core/types';
+import { HOUSING, KIND_SPECS, POWER } from '../sim/config';
+import { findSiteNear, solarRoofs } from '../sim/land/sites';
+import { dayOfYear, daylight } from '../sim/calendar';
+import { money } from '../ui/city/format';
 import type { PathPlan, PathRequest } from '../sim/network/planner';
 import type { Command, CommandResult } from '../sim/commands';
 import { planPath } from '../sim/network/planner';
@@ -14,6 +18,8 @@ import { loadCityFile } from './cityFile';
 import { cityUi, summarisePlan } from './store';
 import { C3 } from '../rendering/city/palette3d';
 import { SurfaceFader } from '../rendering/city/SurfaceFader';
+import { TreeRenderer } from '../rendering/city/TreeRenderer';
+import { setFacadeTime } from '../rendering/city/facades';
 
 /**
  * Glue between the simulation client, the city renderers and the player's
@@ -34,6 +40,9 @@ export class CityView {
 	private ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 	private hit = new THREE.Vector3();
 	private groundLayer: GroundRenderer | null = null;
+	private trees: TreeRenderer | null = null;
+	/** Sim hour the building sites were last drawn at. */
+	private siteHour = 0;
 	private disposed = false;
 	private pathPoints: Vec2[] = [];
 	private lastPreviewKey = '';
@@ -55,7 +64,7 @@ export class CityView {
 		const root = scene.root;
 		this.network = new NetworkRenderer(root, this.overlayScene);
 		this.agents = new AgentRenderer(root);
-		this.buildings = new BuildingRenderer(root, engine.getGrid(), engine.getModelFactory());
+		this.buildings = new BuildingRenderer(root, engine.getGrid());
 		this.parcels = new ParcelOverlay(this.overlayScene, engine.getGrid());
 		engine.getRenderPipeline().setOverlayScene(this.overlayScene);
 		this.fader = new SurfaceFader(root, () => [this.network.underLayer, ...this.agents.undergroundObjects()]);
@@ -67,6 +76,8 @@ export class CityView {
 			if (this.disposed) return;
 			this.groundLayer = new GroundRenderer(root, file);
 			this.buildings.setCityFile(file);
+			this.trees = new TreeRenderer(root, file, engine.getGrid(), (x, z) => client.world?.nearestParcel({ x, z }, 12) ?? -1);
+			this.trees.update(client.buildings.buildings);
 		}).catch(e => console.error('[CityView] City map failed to load:', e));
 
 		const on = (ch: Parameters<SimClient['on']>[0], fn: () => void) => {
@@ -75,8 +86,16 @@ export class CityView {
 		};
 		on('network', () => this.network.setNetwork(client.network));
 		on('lines', () => this.network.setLines(client.lines.lines, client.patterns));
-		on('buildings', () => this.buildings.setBuildings(client.buildings.buildings));
+		on('buildings', () => this.showBuildings());
 		on('parcels', () => client.parcels && this.parcels.setParcels(client.parcels));
+		on('telemetry', () => {
+			if (!client.telemetry) return;
+			const districts = client.telemetry.utilities.districts;
+			this.parcels.setDistricts(client.buildings.buildings, districts);
+			const off = new Set<number>();
+			for (const id in districts) if (districts[id].cut) off.add(Number(id));
+			this.buildings.setCut({ power: off, of: client.buildings.powerDistrict });
+		});
 		on('flows', () => {
 			if (!client.flows) return;
 			this.network.setFlows(client.flows);
@@ -85,7 +104,7 @@ export class CityView {
 		// Mirrors may already be populated.
 		if (client.network.version >= 0) this.network.setNetwork(client.network);
 		if (client.lines.version >= 0) this.network.setLines(client.lines.lines, client.patterns);
-		if (client.buildings.version >= 0) this.buildings.setBuildings(client.buildings.buildings);
+		if (client.buildings.version >= 0) this.showBuildings();
 		if (client.parcels) this.parcels.setParcels(client.parcels);
 		if (client.flows) { this.network.setFlows(client.flows); this.parcels.setFlows(client.flows, client.network.nodes); }
 
@@ -96,6 +115,7 @@ export class CityView {
 			prev = s; // update first: handlers below may set the store again (re-entrant)
 			if (s.netOverlay !== was.netOverlay) this.network.setOverlay(s.netOverlay);
 			if (s.parcelLayer !== was.parcelLayer) this.parcels.setLayer(s.parcelLayer);
+			if (s.service !== was.service || s.project !== was.project) { this.parcels.setHover([]); if (s.site) cityUi.set({ site: null }); }
 			if (s.tool !== was.tool) this.onToolChanged(was.tool);
 			if (s.showAgents !== was.showAgents) this.agents.setVisible(s.showAgents);
 			if (s.underground !== was.underground) {
@@ -104,7 +124,7 @@ export class CityView {
 				this.fader.set(s.underground);
 				this.overlayFader.set(s.underground);
 				this.setDepthEffects(!s.underground);
-				this.engine.getScene().getGridRenderer().setDim(s.underground ? 0.12 : 1); // its opacity is driven per frame by zoom
+				this.dimGrid();
 			}
 			if (s.line !== was.line) this.network.setPreview(null);
 			if (s.road !== was.road || s.railGrade !== was.railGrade) this.lastPreviewKey = '';
@@ -116,7 +136,8 @@ export class CityView {
 			const tool = cityUi.get().tool;
 			if (e.key === 'Escape') {
 				if (this.pathPoints.length) this.clearPath();
-				else cityUi.set({ tool: 'inspect', inspection: null, inspectAt: null });
+				else if (cityUi.get().tool !== 'inspect') cityUi.setTool('inspect');
+				else cityUi.set({ inspection: null, inspectAt: null, build: null, panel: 'none' });
 			} else if (e.key === 'Enter' && (tool === 'road' || tool === 'rail')) {
 				void this.commitPath();
 			} else if (e.key === 'Backspace' && this.pathPoints.length) {
@@ -131,6 +152,21 @@ export class CityView {
 			else if (e.key.toLowerCase() === 'v' && !e.ctrlKey && !e.metaKey && !e.altKey) cityUi.set({ underground: !cityUi.get().underground });
 		};
 		window.addEventListener('keydown', this.keyHandler);
+		this.dimGrid();
+	}
+
+	/** The parcel grid shows only while land is being chosen; its opacity also follows zoom. */
+	private dimGrid(): void {
+		const { tool, underground } = cityUi.get();
+		const siting = tool === 'zone' || tool === 'service' || tool === 'housing';
+		this.engine.getScene().getGridRenderer().setDim(siting && !underground ? 1 : 0);
+	}
+
+	private showBuildings(): void {
+		const all = this.client.buildings.buildings;
+		this.buildings.setBuildings(all, this.client.tick);
+		this.trees?.update(all);
+		this.siteHour = Math.floor(this.client.tick / 60);
 	}
 
 	// ── Frame ──
@@ -140,11 +176,18 @@ export class CityView {
 		const t = c.simTime();
 		const minuteOfDay = ((t % 1440) + 1440) % 1440;
 		const clock = this.engine.getWorldClock();
-		clock.setHour(minuteOfDay / 60);
 		const day = Math.floor(t / 1440);
+		// The light is drawn for a day from 6 to 18; stretch it to this month's sunrise and sunset.
+		const real = minuteOfDay / 60;
+		const { rise, set } = daylight(day);
+		const light = real < rise ? (real / rise) * 6 : real < set ? 6 + ((real - rise) / (set - rise)) * 12 : 18 + ((real - set) / (24 - set)) * 6;
+		clock.setHour(light);
+		setFacadeTime(real, 1 - THREE.MathUtils.smoothstep(light, 5.6, 7) * (1 - THREE.MathUtils.smoothstep(light, 17, 18.6)));
+		this.buildings.animate(performance.now() / 1000);
+		if (Math.floor(t / 60) >= this.siteHour + 6 && this.buildings.building) this.showBuildings();
 		if (day !== this.lastDay) {
 			this.lastDay = day;
-			clock.setDayOfYear(79 + day);
+			clock.setDayOfYear(dayOfYear(day));
 		}
 
 		const zoom = this.engine.getIsometricCamera().getZoom();
@@ -211,7 +254,12 @@ export class CityView {
 				if (click) void this.send({ type: 'placeDepot', at: p });
 				break;
 			case 'service':
-				if (click) void this.send({ type: 'placeBuilding', kind: ui.service, at: p });
+				if (moved || click) this.previewSite(p);
+				if (click) void this.send({ type: 'placeBuilding', kind: ui.service, at: p }).then(() => this.previewSite(p));
+				break;
+			case 'housing':
+				if (moved || click) this.previewSite(p);
+				if (click) void this.send({ type: 'placeHousing', project: ui.project, at: p }).then(() => this.previewSite(p));
 				break;
 			case 'line':
 				if (click) this.addLineStop(p);
@@ -235,6 +283,35 @@ export class CityView {
 		}
 	}
 
+	/** Show where the chosen building would stand, using the same search the command runs. */
+	private previewSite(p: Vec2): void {
+		const ui = cityUi.get();
+		const { world, parcels } = this.client;
+		if (!world || !parcels || (ui.tool !== 'service' && ui.tool !== 'housing')) return;
+		const show = (cells: number[], ok: boolean, why = '', roofM2 = 0) => {
+			this.parcels.setHover(cells, ok ? C3.ok : C3.redline);
+			const was = ui.site;
+			if (!was || was.ok !== ok || was.why !== why || was.roofM2 !== roofM2) cityUi.set({ site: { ok, why, roofM2 } });
+		};
+		if (ui.tool === 'service' && ui.service === 'solar') {
+			const all = this.client.buildings.buildings;
+			const near: number[] = [];
+			for (const b of all) if (b && Math.abs(b.x - p.x) < POWER.solarRadiusM && Math.abs(b.z - p.z) < POWER.solarRadiusM) near.push(b.id);
+			const roofs = solarRoofs(all, near, p, POWER.solarRadiusM, this.client.tick);
+			show(world.parcelsWithin(p, POWER.solarRadiusM), roofs.roofM2 >= 500, 'No roofs without panels here', roofs.roofM2);
+			return;
+		}
+		const m2 = ui.tool === 'housing' ? HOUSING[ui.project].siteM2 : KIND_SPECS[ui.service].siteM2;
+		if (ui.tool === 'service' && ui.service === 'wind') {
+			const id = world.nearestParcel(p, 20);
+			if (id >= 0 && world.def.parcels[id].water) { show([id], true); return; }
+		}
+		const usable = (id: number) => !!parcels.free[id] && (ui.tool === 'service' || !!parcels.zonable[id]);
+		const site = findSiteNear(world.def.parcels, world.parcelsWithin(p, 60), usable, p, m2);
+		if (site) show(site.parcels, true);
+		else show(world.parcelsWithin(p, Math.sqrt(m2 / Math.PI)), false, `Needs ${m2.toLocaleString('en-GB')} m² of open land together`);
+	}
+
 	private pickRadius(): number {
 		const zoom = this.engine.getIsometricCamera().getZoom();
 		return THREE.MathUtils.clamp(14 / Math.max(zoom, 0.05), 8, 120);
@@ -244,6 +321,7 @@ export class CityView {
 		this.clearPath();
 		this.parcels.setHover([]);
 		this.network.setHighlight(-1);
+		this.dimGrid();
 		const tool = cityUi.get().tool;
 		// Tools that need a layer switch it on, and switch it off again when you leave them.
 		if (prevTool === 'isochrone' && tool !== 'isochrone') {
@@ -251,6 +329,9 @@ export class CityView {
 			if (cityUi.get().parcelLayer === 'isochrone') cityUi.setLayer(null);
 		}
 		if (prevTool === 'zone' && tool !== 'zone' && cityUi.get().parcelLayer === 'zones') cityUi.setLayer(null);
+		const sites = (t: string) => t === 'service' || t === 'housing';
+		if (sites(prevTool) && !sites(tool) && cityUi.get().parcelLayer === 'free') cityUi.setLayer(null);
+		if (sites(tool)) cityUi.setLayer({ land: 'free' });
 		if (tool === 'zone') cityUi.setLayer({ land: 'zones' });
 		if (tool === 'isochrone') cityUi.setLayer({ land: 'isochrone' });
 		if (tool === 'line' && !cityUi.get().line) this.newLineDraft('bus');
@@ -326,7 +407,7 @@ export class CityView {
 	editLineDraft(lineId: number): void {
 		const l = this.client.lines.lines[lineId];
 		if (!l) return;
-		cityUi.set({ tool: 'line', line: { editing: l.id, mode: l.mode, name: l.name, color: l.color, stops: l.stops.slice(), circular: l.circular, vehicles: l.vehicles } });
+		cityUi.set({ tool: 'line', build: 'transport', line: { editing: l.id, mode: l.mode, name: l.name, color: l.color, stops: l.stops.slice(), circular: l.circular, vehicles: l.vehicles } });
 	}
 
 	private addLineStop(p: Vec2): void {
@@ -419,7 +500,7 @@ export class CityView {
 	async send(cmd: Command): Promise<CommandResult> {
 		const r = await this.client.command(cmd);
 		if (!r.ok) cityUi.toast(r.error ?? 'Could not do that.', 'error');
-		else if (r.cost && r.cost > 0) cityUi.toast(`Built for ¤${Math.round(r.cost).toLocaleString()}.`, 'ok');
+		else if (r.cost && r.cost > 0) cityUi.toast(`Ordered for ${money(r.cost)}.`, 'ok');
 		return r;
 	}
 
@@ -453,6 +534,7 @@ export class CityView {
 		this.agents.dispose();
 		this.buildings.dispose();
 		this.parcels.dispose();
+		this.trees?.dispose();
 		this.groundLayer?.dispose();
 		this.disposed = true;
 		this.engine.getRenderPipeline().removeOverlayScene(this.overlayScene);

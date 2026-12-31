@@ -1,9 +1,11 @@
 import type { Building } from '../state';
 import type { Simulation } from '../Simulation';
 import type { BuildingKind, Vec2, ZoneType } from '../core/types';
-import { KIND_SPECS, LAND, ROAD_SPECS, ZONE_MAX_LEVEL, ZONE_TO_KIND, SERVICE_CAPACITY } from '../config';
+import { MINUTES_PER_DAY } from '../core/types';
+import { KIND_SPECS, LAND, ROAD_SPECS, ZONE_MAX_LEVEL, ZONE_TO_KIND, SERVICE_CAPACITY, TAXES } from '../config';
 import { rand } from '../core/rng';
 import { counts, WORKPLACE_KINDS } from '../agents/population';
+import { eventActive } from '../game/events';
 import { computeAccessibility } from './accessibility';
 import { SpatialHash } from '../core/SpatialHash';
 
@@ -135,7 +137,9 @@ export function computeHealth(sim: Simulation): void {
 	const cityAge = sim.day;
 
 	for (const b of st.buildings) {
-		if (!b || b.origin === 'placed') { if (b) b.health = 1; continue; }
+		if (!b) continue;
+		if (b.openAt > st.tick) { b.health = 0.8; continue; }
+		if (b.origin === 'placed' && b.kind !== 'residential') { b.health = 1; continue; }
 		if (!sim.access.has(b.id)) { b.health = 0; continue; }
 		let h = 1;
 		switch (b.kind) {
@@ -143,7 +147,7 @@ export function computeHealth(sim: Simulation): void {
 				const commute = commuteN[b.id] ? commuteSum[b.id] / commuteN[b.id] : 25;
 				const commuteQ = clamp01(1 - (commute - 25) / 50);
 				const empQ = workers[b.id] ? employed[b.id] / workers[b.id] : 1;
-				const service = cityAge > 3 && b.daysUnserviced > 4 ? 0.75 : 1;
+				const service = b.daysUnserviced > 0 ? 0.96 : 1; // street cleaning and repairs from a service depot
 				const occupancy = b.capacity > 0 ? Math.min(1, (residents[b.id] * scale) / b.capacity) : 0;
 				h = (0.35 * commuteQ + 0.35 * empQ + 0.3 * clamp01(b.landValue / 120)) * service;
 				if (occupancy < 0.05 && cityAge > 2) h *= 0.6;
@@ -174,6 +178,8 @@ export function computeHealth(sim: Simulation): void {
 		}
 		// Day 0/1 grace: nobody has commuted yet.
 		if (cityAge < 2) h = Math.max(h, 0.6);
+		// Hours without power or water make a place hard to live or trade in.
+		h *= 1 - Math.min(0.55, b.darkHours * 0.07 + b.dryHours * 0.09);
 		b.health = clamp01(h);
 	}
 }
@@ -196,12 +202,15 @@ export function computeDemand(sim: Simulation): void {
 	const unemploymentRate = workers > 0 ? unemployed / workers : 0;
 	const occupancy = resCap > 0 ? residents / resCap : 1;
 	const tax = st.economy.taxRates;
-	const taxEffect = (r: number) => -(r - 0.09) * 5;
+	// Points of tax above the usual rate put people and firms off; below it, they come.
+	const homeTax = -(tax.income - TAXES.income.default) * 6 - (tax.property - TAXES.property.default) * 25;
+	const firmTax = -(tax.business - TAXES.business.default) * 14;
+	const liking = (st.game.approval - 50) / 100;
 
 	const d = st.economy.demand;
-	d.residential = clampD(vacancyRate * 1.6 - unemploymentRate * 1.2 + (occupancy > 0.92 ? 0.35 : 0) + 0.05 + taxEffect(tax.residential));
-	d.commercial = clampD((residents * 0.09 - comJobs) / Math.max(1, residents * 0.09) + 0.05 + taxEffect(tax.commercial));
-	d.office = clampD(unemploymentRate * 2.5 - vacancyRate + 0.05 + taxEffect(tax.office));
+	d.residential = clampD(vacancyRate * 1.6 - unemploymentRate * 1.2 + (occupancy > 0.92 ? 0.35 : 0) + 0.05 + homeTax + liking);
+	d.commercial = clampD((residents * 0.09 - comJobs) / Math.max(1, residents * 0.09) + 0.05 + firmTax);
+	d.office = clampD(unemploymentRate * 2.5 - vacancyRate + 0.05 + firmTax + (eventActive(sim, 'employer') ? 0.35 : 0));
 	let goodsShort = 0, goodsNeed = 0;
 	for (const id of sim.byKind.get('commercial') ?? []) {
 		const b = st.buildings[id]!;
@@ -210,7 +219,7 @@ export function computeDemand(sim: Simulation): void {
 	let shipped = 0;
 	for (const id of sim.byKind.get('industrial') ?? []) shipped += st.buildings[id]!.goodsYesterday;
 	goodsShort = goodsNeed > 0 ? Math.max(0, goodsNeed - shipped) / goodsNeed : 0;
-	d.industrial = clampD(goodsShort * 0.8 + unemploymentRate * 1.5 - vacancyRate * 0.5 + taxEffect(tax.industrial));
+	d.industrial = clampD(goodsShort * 0.8 + unemploymentRate * 1.5 - vacancyRate * 0.5 + firmTax);
 }
 
 // ── Growth, upgrade, abandonment ──────────────────────────────
@@ -230,15 +239,15 @@ export function grow(sim: Simulation): void {
 
 	// Abandonment & demolition
 	for (const b of st.buildings) {
-		if (!b || b.origin === 'placed') continue;
+		if (!b || b.origin === 'placed' || b.openAt > st.tick || b.rating > 0) continue;
 		if (b.abandoned) {
 			b.daysAbandoned++;
-			if (b.origin === 'grown' && b.daysAbandoned >= LAND.demolishAbandonedAfterDays) demolishBuilding(sim, b.id);
+			if (b.origin === 'grown' && b.daysAbandoned >= LAND.demolishAbandonedAfterMonths) demolishBuilding(sim, b.id);
 			continue;
 		}
 		if (b.health < 0.25) b.daysUnhealthy++;
 		else b.daysUnhealthy = Math.max(0, b.daysUnhealthy - 1);
-		if (b.daysUnhealthy >= LAND.abandonAfterDays) {
+		if (b.daysUnhealthy >= LAND.abandonAfterMonths) {
 			b.abandoned = true;
 			b.daysAbandoned = 0;
 			sim.markBuildingsDirty();
@@ -254,7 +263,7 @@ export function grow(sim: Simulation): void {
 
 	// Upgrades
 	for (const b of st.buildings) {
-		if (!b || b.origin !== 'grown' || b.abandoned || b.parcel < 0) continue;
+		if (!b || b.origin !== 'grown' || b.abandoned || b.parcel < 0 || b.openAt > st.tick) continue;
 		const z = st.zones[b.parcel];
 		if (z === 'none') continue;
 		const maxL = ZONE_MAX_LEVEL[z];
@@ -272,21 +281,21 @@ export function grow(sim: Simulation): void {
 	const candidates: { parcel: number; score: number }[] = [];
 	for (let i = 0; i < st.zones.length; i++) {
 		const z = st.zones[i];
-		if (z === 'none' || st.parcelBuilding[i] >= 0 || !sim.parcelZonable[i]) continue;
+		if (z === 'none' || !sim.parcelZonable[i] || !sim.isFree(i)) continue;
 		const dem = demandFor(z);
 		if (dem <= 0.02) continue;
 		candidates.push({ parcel: i, score: (st.landValue[i] || 60) * (0.5 + dem) * (0.5 + rand(st.rng)) });
 	}
 	candidates.sort((a, b) => b.score - a.score || a.parcel - b.parcel);
 	const maxDem = Math.max(d.residential, d.commercial, d.office, d.industrial, 0);
-	const spawns = Math.min(candidates.length, Math.ceil(LAND.maxSpawnsPerDay * Math.min(1, maxDem + 0.2)));
+	const spawns = Math.min(candidates.length, Math.ceil(LAND.maxSpawnsPerMonth * Math.min(1, maxDem + 0.2)));
 	for (let k = 0; k < spawns; k++) {
 		const parcel = st.world.parcels[candidates[k].parcel];
 		const z = st.zones[parcel.id] as Exclude<ZoneType, 'none'>;
 		const kind = ZONE_TO_KIND[z];
 		addBuilding(sim, {
 			kind, origin: 'grown', ref: '', x: parcel.x, z: parcel.z, parcel: parcel.id,
-			footprint: parcel.area * 0.7, level: 1,
+			footprint: parcel.area * 0.7, level: 1, openAt: st.tick + KIND_SPECS[kind].buildMonths * MINUTES_PER_DAY,
 			capacity: capacityFor(kind, 1, parcel.area * 0.7, z === 'residentialHigh'),
 		});
 	}
@@ -310,6 +319,12 @@ export interface NewBuilding {
 	footprint: number;
 	level: number;
 	capacity: number;
+	/** Defaults: the one parcel, open now, no output. */
+	parcels?: number[];
+	openAt?: number;
+	rating?: number;
+	homes?: number;
+	floors?: number;
 }
 
 export function addBuilding(sim: Simulation, nb: NewBuilding): Building {
@@ -331,18 +346,40 @@ export function addBuilding(sim: Simulation, nb: NewBuilding): Building {
 		landValue: nb.parcel >= 0 ? st.landValue[nb.parcel] || 100 : 100,
 		servicedToday: false,
 		daysUnserviced: 0,
+		parcels: nb.parcels ?? (nb.parcel >= 0 ? [nb.parcel] : []),
+		openAt: nb.openAt ?? 0,
+		rating: nb.rating ?? 0,
+		darkToday: 0,
+		darkHours: 0,
+		dryToday: 0,
+		dryHours: 0,
+		homes: nb.homes ?? 0,
+		floors: nb.floors ?? 0,
 	};
 	st.buildings.push(b);
-	if (nb.parcel >= 0) st.parcelBuilding[nb.parcel] = b.id;
+	for (const p of b.parcels) st.parcelBuilding[p] = b.id;
 	sim.markBuildingsDirty();
 	return b;
+}
+
+/** Land under a real building becomes buildable once every unit in it is gone (homes and their ground-floor shops share one footprint). */
+function freeCover(sim: Simulation, ref: string): void {
+	const cover = sim.state.world.cover;
+	const m = /^osm:(\d+)/.exec(ref);
+	if (!cover || !m) return;
+	const left = sim.state.buildings.filter(b => b && (b.ref === m[0] || b.ref === `${m[0]}:shops`)).length;
+	if (left > 1) return;
+	const mark = Number(m[1]) + 1;
+	for (let i = 0; i < cover.length; i++) if (cover[i] === mark) cover[i] = 0;
+	sim.parcelsVersion++;
 }
 
 export function demolishBuilding(sim: Simulation, id: number): void {
 	const st = sim.state;
 	const b = st.buildings[id];
 	if (!b) return;
-	if (b.parcel >= 0 && st.parcelBuilding[b.parcel] === id) st.parcelBuilding[b.parcel] = -1;
+	for (const p of b.parcels) if (st.parcelBuilding[p] === id) st.parcelBuilding[p] = -1;
+	freeCover(sim, b.ref);
 	st.buildings[id] = null;
 	// Residents leave, workers lose their job, trips to here are cut short on arrival.
 	for (const p of st.persons) {

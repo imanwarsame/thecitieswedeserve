@@ -60,7 +60,7 @@ export class GridRenderer {
 		const material = new THREE.ShaderMaterial({
 			uniforms: {
 				uColor: { value: new THREE.Color(0xcccccc) },
-				uOpacity: { value: 0.4 },
+				uOpacity: { value: 0 },
 				uFadeStart: { value: R * 0.55 },
 				uFadeEnd: { value: R * 0.95 },
 			},

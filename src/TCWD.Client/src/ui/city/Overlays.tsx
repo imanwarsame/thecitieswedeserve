@@ -2,7 +2,7 @@ import { X, RotateCcw, RotateCw, Compass, TrainFrontTunnel } from 'lucide-react'
 import { cityUi, useCityUi } from '../../city/store';
 import type { NetworkOverlay } from '../../rendering/city/NetworkRenderer';
 import type { ParcelLayer } from '../../rendering/city/ParcelOverlay';
-import { ISO_BAND_HEX } from '../../rendering/city/ParcelOverlay';
+import { ISO_BAND_HEX, LOAD_BAND_HEX } from '../../rendering/city/ParcelOverlay';
 import { useEngine } from '../hooks/useEngine';
 import s from './hud.module.css';
 
@@ -14,7 +14,7 @@ import s from './hud.module.css';
  */
 interface LayerDef {
 	id: string;
-	group: 'Movement' | 'Land' | 'Access';
+	group: 'Supply' | 'Movement' | 'Land' | 'Access';
 	label: string;
 	about: string;
 	net?: NetworkOverlay;
@@ -28,10 +28,13 @@ const HEAT = 'linear-gradient(90deg, #e8e2d6, #d39a3a, #c8102e)';
 const GOOD = 'linear-gradient(90deg, #ece7de, #7fa9a0, #1f5e63)';
 
 const LAYERS: LayerDef[] = [
+	{ id: 'power', group: 'Supply', land: 'power', label: 'Electricity districts', about: 'Which streets each substation feeds, and how close it is to its limit.', lo: '', hi: '', ramp: '' },
+	{ id: 'water', group: 'Supply', land: 'water', label: 'Water districts', about: 'Which streets each pumping station serves, and how close it is to its limit.', lo: '', hi: '', ramp: '' },
 	{ id: 'volume', group: 'Movement', net: 'volume', label: 'Car traffic', about: 'Cars per hour on each road. Wider, redder lines carry more traffic.', lo: 'few cars', hi: 'busiest', ramp: HEAT },
 	{ id: 'vc', group: 'Movement', net: 'vc', label: 'Congestion', about: 'Traffic as a share of road capacity. Red roads are jammed and slow everyone down.', lo: 'free flow', hi: 'at capacity', ramp: HEAT },
 	{ id: 'walk', group: 'Movement', net: 'walk', label: 'Pedestrians', about: 'People walking per hour, including walks to and from stops.', lo: 'quiet', hi: 'busiest', ramp: HEAT },
 	{ id: 'ridership', group: 'Movement', net: 'ridership', label: 'Transit load', about: 'How full each bus and metro line is between stops.', lo: 'empty', hi: 'full', ramp: HEAT },
+	{ id: 'free', group: 'Land', land: 'free', label: 'Open land', about: 'Where new buildings fit. Parks and existing buildings are left out.', lo: '', hi: '', ramp: '' },
 	{ id: 'zones', group: 'Land', land: 'zones', label: 'Zoning', about: 'What each parcel is zoned for. Faint white parcels can be zoned (they are near a street).', lo: '', hi: '', ramp: '' },
 	{ id: 'landValue', group: 'Land', land: 'landValue', label: 'Land value', about: 'Rises with access to jobs, stations and parks; falls with noise and pollution.', lo: 'low', hi: 'high', ramp: GOOD },
 	{ id: 'access', group: 'Access', land: 'access', label: 'Jobs by transit', about: 'How many jobs people can reach within 30 minutes by walking and transit.', lo: 'few jobs', hi: 'most jobs', ramp: GOOD },
@@ -53,7 +56,7 @@ export function LayersPanel() {
 	const active = useActiveLayer();
 	const agents = useCityUi(x => x.showAgents);
 	const activeId = active === 'isochrone' ? 'isochrone' : active?.id ?? 'none';
-	const groups = ['Movement', 'Land', 'Access'] as const;
+	const groups = ['Supply', 'Movement', 'Land', 'Access'] as const;
 	return (
 		<aside className={`${s.sheet} ${s.ticked} ${s.right}`} aria-label="Map layers">
 			<div className={s.sheetHead}>
@@ -78,7 +81,7 @@ export function LayersPanel() {
 						))}
 					</div>
 				))}
-				<p className={s.hint}>For travel times from a particular spot, use the Travel time tool on the left.</p>
+				<p className={s.hint}>For travel times from a particular spot, use Reach at the bottom.</p>
 				<hr className={s.rule} />
 				<label className={s.check}><input type="checkbox" checked={agents} onChange={e => cityUi.set({ showAgents: e.target.checked })} /> Show travellers (cars, people, buses)</label>
 			</div>
@@ -102,6 +105,12 @@ export function LayerLegend() {
 		body = tool === 'isochrone'
 			? <><div className={s.rampBar} style={{ background: ISO_RAMP }} /><div className={s.legendScale}><span>≤ 15 min</span><span>≤ 30</span><span>≤ 45</span></div><span className={s.viewHint}>Click another spot to compare. Uncoloured areas are over 45 min away.</span></>
 			: null;
+	} else if (active.id === 'free') {
+		title = active.label;
+		body = <div className={s.legend}><span><span className={s.swatch} style={{ background: '#4f9d5b' }} />Can be built on</span></div>;
+	} else if (active.id === 'power' || active.id === 'water') {
+		title = active.label;
+		body = <div className={s.legend}>{([['ok', 'Under 90%'], ['high', '90 to 100%'], ['over', 'Overloaded'], ['off', 'Cut off now']] as const).map(([k, n]) => <span key={k}><span className={s.swatch} style={{ background: LOAD_BAND_HEX[k] }} />{n}</span>)}</div>;
 	} else if (active.id === 'zones') {
 		title = active.label;
 		body = <div className={s.legend}>{ZONE_SWATCHES.map(([n, c]) => <span key={n}><span className={s.swatch} style={{ background: c }} />{n}</span>)}</div>;
@@ -130,15 +139,14 @@ export function ViewControls() {
 			<button type="button" className={`${s.btn} ${under ? s.btnActive : ''}`} aria-pressed={under}
 				title="Underground view (V): fade the surface to see tunnels, stations and depots"
 				onClick={() => cityUi.set({ underground: !under })}>
-				<TrainFrontTunnel size={15} />Underground
+				<TrainFrontTunnel size={16} aria-label="Underground view" />
 			</button>
 			<span className={s.viewSep} aria-hidden="true" />
 			<button type="button" className={s.btn} title="Rotate left  [" aria-label="Rotate view left" onClick={() => cam.rotateBy(Math.PI / 4)}><RotateCcw size={15} /></button>
-			<button type="button" className={s.btn} title="Reset to default view" aria-label="Reset view" onClick={() => cam.resetRotation()}><Compass size={15} /></button>
+			<button type="button" className={s.btn} title="Reset the view. Right-drag turns and tilts, WASD or middle-drag moves, the wheel zooms" aria-label="Reset view" onClick={() => cam.resetRotation()}><Compass size={15} /></button>
 			<button type="button" className={s.btn} title="Rotate right  ]" aria-label="Rotate view right" onClick={() => cam.rotateBy(-Math.PI / 4)}><RotateCw size={15} /></button>
-			<span className={s.viewHint} title="Right-drag rotates and tilts · WASD, arrow keys or middle-drag pan · wheel zooms">Right-drag to turn</span>
 			<span className={s.viewSep} aria-hidden="true" />
-			<a className={s.viewHint} href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a>
+			<a className={s.viewHint} href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OSM</a>
 		</div>
 	);
 }
